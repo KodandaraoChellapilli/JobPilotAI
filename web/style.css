@@ -130,3 +130,33 @@ code { color: var(--text-2) }
 .timeline li { margin: 2px 0; font-size: 13px }
 details summary { cursor: pointer; color: var(--brand) }
 .row input:not(.grow):not([type=checkbox]), .row select { width: auto }
+
+/* activity feed */
+.filters { display: flex; gap: 6px; flex-wrap: wrap }
+.chipbtn { background: var(--surface-muted); color: var(--text-2); border: 1px solid var(--border); padding: 4px 12px; border-radius: 99px; font-size: 13px }
+.chipbtn:hover { background: var(--brand-soft); color: var(--brand) }
+.chipbtn.on { background: var(--brand); color: var(--on-brand); border-color: var(--brand) }
+.daylabel { margin: 18px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-2) }
+.feed { list-style: none; margin: 0; padding: 0; position: relative }
+.feed::before { content: ""; position: absolute; left: 17px; top: 8px; bottom: 8px; width: 2px; background: var(--border) }
+.ev { display: flex; gap: 12px; padding: 8px 0; position: relative }
+.ico { flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; font-size: 16px; background: var(--surface-muted); color: var(--text-2); border: 2px solid var(--surface); z-index: 1 }
+.ico.applied { background: var(--st-applied-bg); color: var(--st-applied-fg) }
+.ico.interview { background: var(--st-interview-bg); color: var(--st-interview-fg) }
+.ico.offer { background: var(--st-offer-bg); color: var(--st-offer-fg) }
+.ico.action { background: var(--st-action-bg); color: var(--st-action-fg) }
+.ico.rejected { background: var(--st-rejected-bg); color: var(--st-rejected-fg) }
+.evbody { flex: 1; min-width: 0; padding-top: 2px }
+.evhead { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap }
+.evhead b { color: var(--text) }
+.evdetail { margin-top: 4px }
+.evdetail .k { opacity: .7; text-transform: capitalize; margin-right: 2px }
+.empty { text-align: center; padding: 36px 12px; color: var(--text) }
+.emptyico { font-size: 34px; margin-bottom: 6px }
+
+/* polish */
+.grid > div:has(> label) { display: flex; flex-direction: column; justify-content: flex-end }
+input[type=file] { padding: 6px; color: var(--text-2) }
+input[type=file]::file-selector-button { background: var(--brand-soft); color: var(--brand); border: 0; border-radius: 8px; padding: 6px 12px; margin-right: 10px; font: inherit; cursor: pointer }
+input[type=file]::file-selector-button:hover { background: var(--surface-muted) }
+details { margin: 4px 0 } details summary { font-weight: 500 }

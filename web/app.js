@@ -67,7 +67,7 @@ async function dashboard() {
   <div class="grid"><div class="card"><h2>Notifications</h2>${[...notes.due_followups, ...notes.items].slice(0, 8).map(n => `<div>• ${esc(n.message)}</div>`).join("") || '<span class="mute">Nothing yet.</span>'}</div>
   <div class="card"><h2>Learn this next <span class="mute">(what-if)</span></h2><div id="impact" class="mute">Calculating…</div></div>
   <div class="card"><h2>Plan & usage</h2><div>${esc(u.plan)} plan</div><div class="mute">${u.used.applications_prepared}/${u.limits.applications_prepared} applications · ${u.used.llm_calls}/${u.limits.llm_calls} AI calls this month</div>
-    <div class="mute" style="margin-top:6px">${esc(a.estimates.basis)}</div></div></div>`;
+    <div class="mute" style="margin-top:6px">${esc(a.estimates.basis.replace(/^ESTIMATE:/, "Estimate:"))}</div></div></div>`;
   api("/insights/skill-impact").then(r => {
     $("#impact").innerHTML = r.skills.slice(0, 4).map(x => `<div style="margin-bottom:8px"><b style="color:var(--text)">${esc(x.skill)}</b> <span class="tag ok">+${x.avg_gain} avg</span>
       <div class="mute">Raises ${x.jobs_improved} of your ${r.jobs_considered} jobs${x.jobs_becoming_strong_matches ? `, ${x.jobs_becoming_strong_matches} would become strong matches` : ""}.</div></div>`).join("")
@@ -176,7 +176,7 @@ async function jobs() {
     await api("/searches", {method: "POST", body: {name: q, query: q, location: $("#loc").value, remote: $("#rem").checked ? true : null}}); toast("Search saved"); savedList();
   });
   const list = () => $("#jlist").innerHTML = jobsCache.map(j => `<div class="card job"><div class="score ${scoreCls(j.score)}">${j.score == null ? "–" : Math.round(j.score)}</div>
-    <div class="meta"><h3>${esc(j.title)}</h3><div class="mute">${esc(j.company)} · ${esc(j.location)} · ${esc(j.work_mode)}${j.salary_min ? ` · $${(j.salary_min / 1000)}k–${(j.salary_max / 1000)}k` : ""} · via ${esc([j.source, ...j.seen_in].join(", "))}</div>
+    <div class="meta"><h3>${esc(j.title)}</h3><div class="mute">${esc([j.company, j.location, j.work_mode !== "unknown" ? j.work_mode : "", j.salary_min ? `$${j.salary_min / 1000}k–${j.salary_max / 1000}k` : "", "via " + [j.source, ...j.seen_in].join(", ")].filter(Boolean).join(" · "))}</div>
     <div>${trustBadge(j.trust)}${j.required_skills.map(s => `<span class="tag">${esc(s)}</span>`).join("")}</div></div>
     <div class="row"><button class="sec" data-open="${j.id}">Details</button><button data-prep="${j.id}">Prepare application</button></div></div>`).join("") || '<div class="card mute">No jobs yet. Run a search.</div>';
   list();
@@ -242,7 +242,7 @@ async function applications() {
         ${a.status === "awaiting_approval" ? `<button data-approve="${a.id}">Approve</button>` : ""}
         ${["approved", "failed"].includes(a.status) ? `<button data-submit="${a.id}">Submit</button>` : ""}
         ${a.status === "needs_verification" ? `<button class="sec" data-verify="${a.id}">Verify in browser</button>` : ""}${["needs_verification", "needs_manual", "approved"].includes(a.status) ? `<button class="sec" data-confirm="${a.id}">I submitted it</button>` : ""}
-        ${["submitted", "interview", "offer", "rejected", "withdrawn"].includes(a.status) ? ["interview", "offer", "rejected", "withdrawn"].map(s => `<button class="sec" data-status="${a.id}:${s}">${s}</button>`).join("") : ""}
+        ${["submitted", "interview", "offer", "rejected", "withdrawn"].includes(a.status) ? `<span class="mute">Mark as:</span>` + ["interview", "offer", "rejected", "withdrawn"].map(s => `<button class="sec" data-status="${a.id}:${s}">${s[0].toUpperCase() + s.slice(1)}</button>`).join("") : ""}
         ${!["submitted", "interview", "offer", "rejected", "withdrawn", "cancelled"].includes(a.status) ? `<button class="bad" data-cancel="${a.id}">Cancel</button>` : ""}
         ${["submitted", "interview", "offer"].includes(a.status) ? `<button class="sec" data-draft="${a.id}:follow_up">Draft follow-up</button>` : ""}${["interview", "offer"].includes(a.status) ? `<button class="sec" data-draft="${a.id}:thank_you">Draft thank-you</button>` : ""}${!["cancelled", "rejected", "withdrawn"].includes(a.status) ? `<button class="sec" data-draft="${a.id}:outreach">Draft recruiter note</button>` : ""}
         ${a.job.url ? `<a href="${esc(a.job.url)}" target="_blank" rel="noopener noreferrer">Job posting ↗</a>` : ""}</div>
@@ -271,9 +271,53 @@ async function applications() {
 }
 
 // ---------------------------------------------------------------- activity
+// action -> [label, icon, status-token class]
+const ACTIONS = {
+  registered: ["Account created", "👤", "applied"], profile_updated: ["Profile updated", "📝", "applied"],
+  workflow_created: ["Pipeline started", "🚀", "applied"], jobs_discovered: ["Jobs discovered", "🔎", "applied"],
+  job_scored: ["Jobs scored", "🎯", "applied"], resume_tailored: ["Resume tailored", "📄", "interview"],
+  resume_approved: ["Resume approved", "✔", "offer"], application_prepared: ["Application prepared", "📦", "applied"],
+  application_approved: ["Application approved", "✔", "offer"], answers_provided: ["Answers provided", "💬", "applied"],
+  submission_attempted: ["Submission attempted", "📨", "action"], submission_verified: ["Submission verified", "✔", "offer"],
+  submission_failed: ["Submission failed", "⚠", "rejected"], user_confirmed_submission: ["You confirmed you submitted", "✔", "offer"],
+  status_updated: ["Status updated", "🔄", "interview"], automation_settings_changed: ["Automation settings changed", "⚙", "action"],
+  interview_prep_generated: ["Interview prep generated", "🎤", "interview"], mock_interview_answer_graded: ["Mock answer graded", "🎓", "interview"],
+  draft_generated: ["Message drafted", "✉", "interview"], llm_failed: ["AI call failed (fallback used)", "⚠", "rejected"],
+  llm_output_rejected: ["AI output blocked by truth guard", "🛡", "action"],
+};
+const actionInfo = a => ACTIONS[a] || [String(a).replace(/_/g, " ").replace(/^./, c => c.toUpperCase()), "•", ""];
+const actorLabel = a => a === "user" ? "You" : a === "system" ? "System" : "Agent: " + String(a).replace(/^agent:/, "").replace(/_/g, " ");
+function fmtVal(v) {
+  if (v == null || v === "") return "";
+  if (Array.isArray(v)) return v.length ? v.map(fmtVal).join(", ") : "";
+  if (typeof v === "object") return Object.entries(v).map(([k, x]) => `${k.replace(/_/g, " ")}: ${fmtVal(x)}`).join("; ");
+  return String(v);
+}
+function detailChips(d) {
+  if (!d || typeof d !== "object") return d ? `<span class="tag">${esc(fmtVal(d))}</span>` : "";
+  return Object.entries(d).map(([k, v]) => [k, fmtVal(v)]).filter(([, v]) => v !== "")
+    .map(([k, v]) => `<span class="tag" title="${esc(k)}"><span class="k">${esc(k.replace(/_/g, " "))}</span> ${esc(v.length > 80 ? v.slice(0, 80) + "…" : v)}</span>`).join("");
+}
+let actFilter = "all";
 async function activity() {
-  const rows = await api("/audit?limit=100");
-  $("#view").innerHTML = `<div class="card"><h2>Activity log</h2><p class="mute">Every consequential action by you or an agent.</p>${rows.map(r => `<div class="mute"><b>${esc(r.actor)}</b> · ${esc(r.action)} · ${esc(new Date(r.at).toLocaleString())} <code>${esc(JSON.stringify(r.detail))}</code></div>`).join("")}</div>`;
+  const rows = await api("/audit?limit=200");
+  const FILTERS = {all: "All", me: "You", agents: "Agents", apps: "Applications"};
+  const keep = r => actFilter === "all" || (actFilter === "me" && r.actor === "user") ||
+    (actFilter === "agents" && r.actor.startsWith("agent")) || (actFilter === "apps" && /application|submission|status|answers/.test(r.action));
+  const shown = rows.filter(keep);
+  const days = {};
+  shown.forEach(r => { const d = new Date(r.at); (days[d.toLocaleDateString(undefined, {weekday: "long", month: "long", day: "numeric", year: "numeric"})] ||= []).push([r, d]); });
+  $("#view").innerHTML = `<div class="card"><div class="row" style="justify-content:space-between"><div><h2>Activity log</h2>
+    <p class="mute">Every consequential action by you or an agent - nothing happens silently.</p></div>
+    <div class="filters">${Object.entries(FILTERS).map(([k, l]) => `<button class="chipbtn${k === actFilter ? " on" : ""}" data-f="${k}">${l}</button>`).join("")}</div></div>
+    ${shown.length ? Object.entries(days).map(([day, items]) => `<h3 class="daylabel">${esc(day)}</h3><ul class="feed">${items.map(([r, d]) => {
+      const [label, icon, cls] = actionInfo(r.action), chips = detailChips(r.detail);
+      return `<li class="ev"><span class="ico ${cls}" aria-hidden="true">${icon}</span><div class="evbody">
+        <div class="evhead"><b>${esc(label)}</b><span class="mute">${esc(actorLabel(r.actor))} · ${esc(d.toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}))}</span></div>
+        ${chips ? `<div class="evdetail">${chips}</div>` : ""}</div></li>`; }).join("")}</ul>`).join("")
+      : `<div class="empty"><div class="emptyico">🗂</div><b>No activity ${actFilter === "all" ? "yet" : "in this view"}</b><p class="mute">${actFilter === "all" ? "Actions appear here as you update your profile, search jobs and prepare applications." : "Try another filter."}</p></div>`}
+  </div>`;
+  document.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { actFilter = b.dataset.f; activity(); });
 }
 
 // ---------------------------------------------------------------- shell
