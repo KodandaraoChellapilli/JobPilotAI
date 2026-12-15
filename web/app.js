@@ -19,9 +19,17 @@ function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.ad
 const act = fn => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message); } };
 function signOut() { localStorage.removeItem("jp_token"); token = null; boot(); }
 
+// Pipeline status -> semantic status token (see style.css): applied | interview | offer | action | rejected
+const PILL = {
+  applied: ["submitted", "approved", "queued", "running", "draft", "pending"],
+  interview: ["interview"],
+  offer: ["offer", "completed", "done"],
+  action: ["needs_info", "awaiting_approval", "needs_verification", "needs_manual", "paused"],
+  rejected: ["failed", "rejected", "cancelled", "withdrawn"],
+};
 const pill = s => {
-  const good = ["submitted", "interview", "offer", "approved", "completed", "done"], bad = ["failed", "rejected", "cancelled"];
-  return `<span class="pill ${good.includes(s) ? "good" : bad.includes(s) ? "bad" : "wait"}">${esc(s.replace(/_/g, " "))}</span>`;
+  const k = Object.keys(PILL).find(k => PILL[k].includes(s)) || "";
+  return `<span class="pill ${k}">${esc(s.replace(/_/g, " "))}</span>`;
 };
 const scoreCls = s => s >= 75 ? "hi" : s < 50 ? "lo" : "";
 
@@ -213,7 +221,15 @@ const views = {dashboard, profile, jobs, applications, activity};
 function setTab(t) { tab = t; render(); }
 async function render() {
   document.querySelectorAll("nav a").forEach(a => a.classList.toggle("on", a.dataset.tab === tab));
-  try { await views[tab](); } catch (e) { toast(e.message); }
+  $("#view").onclick = null;   // each view installs its own delegated handler; drop the previous tab's
+  try { await views[tab](); }
+  catch (e) { $("#view").innerHTML = `<div class="card"><h2>Something went wrong</h2><p class="err">${esc(e.message)}</p><button id="retry">Try again</button></div>`; $("#retry").onclick = render; toast(e.message); }
+}
+function applyTheme(t) {
+  document.documentElement.dataset.theme = t;
+  localStorage.setItem("jp_theme", t);
+  const b = $("#theme"); b.textContent = t === "dark" ? "☀️" : "🌙";
+  b.title = b.ariaLabel = t === "dark" ? "Switch to light mode" : "Switch to dark mode";
 }
 async function boot() {
   if (!token) return authView();
@@ -223,4 +239,6 @@ async function boot() {
 }
 $("#nav").onclick = e => e.target.dataset.tab && setTab(e.target.dataset.tab);
 $("#logout").onclick = signOut;
+$("#theme").onclick = () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+applyTheme(document.documentElement.dataset.theme || "light");
 boot();

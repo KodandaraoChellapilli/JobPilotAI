@@ -6,7 +6,7 @@ from datetime import date
 
 from sqlalchemy import select
 
-from ..models import Application, Job, Match, Notification
+from ..models import Application, Job, Match, Notification, Profile
 from ..services import ledger
 from ..services.matching import WEIGHTS  # noqa: F401
 from .application import TERMINAL, _log
@@ -58,8 +58,8 @@ def analytics(ctx: AgentContext) -> dict:
     for sc in best.values():
         dist[f"{int(min(sc, 99.9) // 20) * 20}-{int(min(sc, 99.9) // 20) * 20 + 20}"] += 1
     skills = Counter(s for j in jobs for s in j.required_skills + j.preferred_skills)
-    prof = ctx.profile_dict() if db.query(type(ctx.profile())).filter_by(user_id=uid).first() else {"skills": []}
-    have = {s.lower() for s in prof.get("skills", [])}
+    prof = db.query(Profile).filter_by(user_id=uid).one_or_none()  # a brand-new user has no profile yet
+    have = {s.lower() for s in (prof.skills if prof else [])}
     gaps = [(s, n) for s, n in skills.most_common() if s.lower() not in have][:8]
     by_source: dict[str, dict] = {}
     for j in jobs:
@@ -72,7 +72,8 @@ def analytics(ctx: AgentContext) -> dict:
     for a in apps:
         by_source[job_src[a.job_id]]["applications"] += 1
     for d in by_source.values():
-        d["avg_score"] = round(d["avg_score"] / d.pop("_n"), 1) if d["_n"] else None
+        n = d.pop("_n")
+        d["avg_score"] = round(d["avg_score"] / n, 1) if n else None
     pct = lambda n, d: round(100 * n / d, 1) if d else None  # noqa: E731
     return {
         "confirmed": {

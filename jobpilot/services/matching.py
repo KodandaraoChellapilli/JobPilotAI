@@ -77,6 +77,6 @@ def score_match(profile: dict, job: dict, weights: dict[str, int] | None = None)
         "matched_preferred": matched_pref, "missing_preferred": missing_pref,
         "candidate_years": years,
         "strengths": strengths, "weaknesses": weaknesses, "flags": flags,
-        "explanation": " ".join(strengths + weaknesses)
+        "explanation": " ".join(x.rstrip(".") + "." for x in strengths + weaknesses)
         + f" Score {score}/100 ({confidence} confidence) is an estimate, not a hiring prediction.",
     }

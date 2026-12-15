@@ -287,3 +287,9 @@ def test_source_failure_is_reported_not_fatal(client, user):
     client.app_ref.state.sources.append(Down())
     r = search(client, user)
     assert r["source_errors"] == ["down: 503"] and r["new"]
+
+
+def test_new_user_without_profile_can_load_every_dashboard_endpoint(client, auth):
+    """Regression: analytics used to 500 for users with no profile, which blanked the whole UI after sign-up."""
+    for path in ("/api/me", "/api/analytics", "/api/notifications", "/api/workflows", "/api/jobs", "/api/applications", "/api/audit", "/api/resumes", "/api/profile"):
+        assert client.get(path, headers=auth).status_code == 200, path
