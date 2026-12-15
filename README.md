@@ -569,6 +569,8 @@ Or with Docker: `docker compose up --build` (set `SECRET_KEY` in `.env` first).
 | `LLM_PROVIDER` | `auto` | `auto` uses Claude when `ANTHROPIC_API_KEY` is set, otherwise the offline provider. |
 | `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` | – / `claude-sonnet-5-5` | Enables Claude for summaries, letters, answer drafts and interview questions. |
 | `SAVED_SEARCH_INTERVAL_MINUTES` | `0` | Auto-run saved searches every N minutes (0 = off). |
+| `BROWSER_HEADLESS` / `BROWSER_CHANNEL` | `false` / – | Run the connector browser without a window / use an installed `chrome` or `msedge`. |
+| `CONNECTOR_EXTRA_HOSTS` | – | Dev/test only: hosts treated as local replicas of ATS pages (e.g. `127.0.0.1`). |
 | `JOB_SOURCES` | `sample` | Comma list: `sample` (offline demo data), `remotive` (public remote-jobs API). |
 
 Never commit `.env`, API keys, or payment secrets (`.env` is git-ignored).
@@ -586,10 +588,40 @@ python -m pytest
 2. Search jobs → see ranked results with an explanation, missing skills and red flags.
 3. Open a job → tailor a resume (preview, keyword gaps, ATS checks) and approve it.
 4. **Prepare application** → review cover letter and answers; supply anything the agent flagged as missing.
-5. **Approve** → **Submit** (default connector prepares the package and asks you to finish on the employer site) →
+5. **Approve** → **Submit** (on a supported employer site the browser connector fills the real form; otherwise the manual hand-off applies — see below) →
    **I submitted it** with the confirmation reference → the tracker records it as *submitted*.
 
-Automatic submission to employer systems is **not** enabled: it requires a per-site authorised connector.
+### Employer-site submission (browser connector)
+
+JobPilotAI can fill the real application form on **Greenhouse, Lever, Ashby and Workable** using a browser
+(Playwright). There is no public candidate-side API for these systems (their application APIs need the *employer's*
+key), and posting straight to their form endpoints would bypass their anti-spam protection — so the connector drives
+the same page you would, in a real browser.
+
+```bash
+python -m pip install -r requirements-browser.txt
+python -m playwright install chromium      # or set BROWSER_CHANNEL=chrome / msedge to use the browser you already have
+```
+
+Choose a mode **per site** (Profile → *Employer-site automation*):
+
+| Mode | What happens |
+| --- | --- |
+| `off` | Never touched; you apply manually (manual hand-off). |
+| `assist` *(default)* | Opens the real page, fills it from your approved data, **stops**. You review and click Submit in the visible browser, then press **Verify** — it only counts once the site shows its confirmation. |
+| `auto` | After filling, the agent clicks Submit and records *submitted* **only if the site displays a confirmation**; otherwise it stays *needs verification*. Requires an explicit terms acknowledgement. |
+
+Rules the connector never breaks, in any mode: it never ticks consent/privacy boxes, never answers demographic
+(EEO) questions (it picks the form's own "decline to self-identify" option), never bypasses a CAPTCHA or sign-in,
+never submits with required answers missing (it tells you which), only opens allow-listed hosts over HTTPS, and
+only runs on applications you have approved. Workday, iCIMS, Taleo, LinkedIn and Indeed are deliberately **not**
+automated (account sign-in required or automation forbidden) and use the manual hand-off.
+
+> **Honesty note.** The connector is tested end to end — real Chromium, real PDF résumé upload, real form
+> submission — against local replicas of these layouts (`tests/ats_fixtures.py`). It has **not** been run against live
+> employer sites, whose markup changes; field detection is label-based and generic, but expect to tune edge cases.
+> You are responsible for complying with each site's terms of use. `assist` needs a visible browser, so on a headless
+> server (`BROWSER_HEADLESS=true`) only `auto`/manual are practical.
 
 ### Core API
 
@@ -603,6 +635,7 @@ Automatic submission to employer systems is **not** enabled: it requires a per-s
 | Agents | `POST /api/workflows`, `GET /workflows/{id}`, `POST …/cancel`, `…/resume` |
 | Insight | `GET /api/analytics`, `/audit`, `/notifications`, `/insights/skill-impact` |
 | Differentiators | `GET /api/jobs/{id}/evidence` (Proof Map), `/jobs/{id}/trust`, `POST /jobs/{id}/interview-feedback`, `POST /applications/{id}/draft` |
+| Employer sites | `GET /api/connectors`, `PUT /api/settings/automation`, `POST /api/applications/{id}/submit?connector=auto|browser|manual`, `POST …/verify` |
 | Saved searches | `POST/GET /api/searches`, `POST /searches/{id}/run`, `/searches/run-all`, `DELETE /searches/{id}` |
 
 ---
@@ -825,7 +858,7 @@ The long-term vision is a personal AI job-search agent that can discover opportu
 ## 15. Project Status
 
 **Development status:** Working MVP foundation (v0.1.0). The core "find → analyse → tailor → prepare → approve →
-track" loop is implemented with a 63-test automated suite and a browser click-through of every screen. Items are marked only as far as they were verified.
+track" loop is implemented with a 100+-test automated suite (including real-browser connector tests) and a browser click-through of every screen. Items are marked only as far as they were verified.
 
 - `[x]` Implemented and tested.
 - `[ ]` Planned or not yet completed.
@@ -851,8 +884,10 @@ track" loop is implemented with a 63-test automated suite and a browser click-th
 - [x] Cover letters and answer drafts grounded in profile facts; sensitive answers never guessed
 - [x] Approval checkpoint, duplicate prevention, confirmation-based submission status, CAPTCHA/login stop
 - [x] Resumable, cancellable multi-step workflow with logs, usage metering and plan limits
-- [ ] Employer/ATS form autofill and automatic submission connectors (only the manual connector exists)
-- [ ] Per-site automation settings
+- [x] Browser connector for Greenhouse / Lever / Ashby / Workable: form fill, PDF résumé upload, per-site `off|assist|auto`, confirmation-based verification, CAPTCHA/consent/EEO guardrails (`[~]` verified against local replicas, **not** live employer sites)
+- [x] Per-site automation settings (with terms acknowledgement for `auto`)
+- [ ] Workday / iCIMS / Taleo (need account sign-in) — intentionally manual
+- [ ] Live-site validation of each ATS adapter, CAPTCHA-free partner/API integrations
 
 **Tracking, insight, interview**
 - [x] Application tracker with timeline, notes, follow-ups, CSV export, analytics (confirmed vs. estimated)

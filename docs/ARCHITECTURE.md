@@ -50,7 +50,7 @@ flowchart TB
     subgraph Adapters["Pluggable adapters"]
         LLM["LLM providers<br/>heuristic (offline) · Anthropic Claude"]
         Src["Job sources<br/>sample · Remotive · (add more)"]
-        Conn["Submission connectors<br/>manual · (ATS integrations)"]
+        Conn["Submission connectors<br/>manual · browser (Playwright)"]
     end
 
     DB[("Data layer — SQLAlchemy<br/>SQLite → PostgreSQL")]
@@ -137,7 +137,8 @@ stateDiagram-v2
     approved --> awaiting_approval: any edit
     approved --> submitted: connector returns a confirmation reference
     approved --> needs_verification: clicked/sent but no proof
-    approved --> needs_manual: CAPTCHA / login / unsupported form
+    approved --> needs_manual: CAPTCHA / consent / missing answers / sign-in wall
+    needs_verification --> submitted: Verify finds the site's confirmation
     approved --> failed: error (retryable)
     failed --> approved: retry
     failed --> submitted
@@ -201,6 +202,8 @@ erDiagram
     USER ||--o{ USAGE_RECORD : metered
     USER ||--o{ AUDIT_LOG : audited
     USER ||--o{ NOTIFICATION : receives
+    USER ||--o{ SAVED_SEARCH : saves
+    USER ||--o{ USER_SETTING : configures
     JOB ||--o{ MATCH : "scored (history)"
     JOB ||--o{ APPLICATION : "at most one per user"
     RESUME_VERSION ||--o{ APPLICATION : attached
@@ -245,6 +248,14 @@ erDiagram
         json state
         bool cancel_requested
     }
+    SAVED_SEARCH {
+        string query
+        int last_new
+    }
+    USER_SETTING {
+        string key
+        json value
+    }
     USAGE_RECORD {
         string agent
         string model
@@ -278,7 +289,40 @@ application is actually submitted. `agents/searches.py` + `scheduler.py` re-run 
 
 ---
 
-## 7. Extension points
+## 7. Employer-site connectors
+
+```mermaid
+flowchart LR
+    A["Approved application"] --> P{"_pick_connector<br/>job URL + your per-site mode"}
+    P -- "off / unsupported host" --> M["Manual hand-off<br/>(package + instructions)"]
+    P -- "assist / auto" --> B["BrowserConnector"]
+    B --> W["Worker thread<br/>owns Playwright + browser"]
+    W --> F["Fill form<br/>label → approved data (fields.py)"]
+    F --> C{"CAPTCHA, consent,<br/>missing required answers?"}
+    C -- "yes" --> H["Stop: needs_manual<br/>(tells you exactly what)"]
+    C -- "no, assist" --> U["Leave window open<br/>you click Submit → Verify"]
+    C -- "no, auto" --> S["Click Submit"]
+    U --> V{"Site shows<br/>confirmation?"}
+    S --> V
+    V -- "yes" --> OK["submitted + reference"]
+    V -- "no" --> NV["needs_verification<br/>(never assumed)"]
+```
+
+* `connectors/ats.py` — allow-list of hosts (HTTPS only, anchored regexes so `greenhouse.io.evil.com` fails),
+  posting-URL → form-URL rules, and the reasons some sites are deliberately unsupported.
+* `connectors/fields.py` — pure, unit-tested mapping from a form field's label/name to *approved* data. Anything
+  without an approved answer is left empty and reported; legal answers (work authorisation) are only filled when
+  they can be read unambiguously.
+* `connectors/browser.py` — one dedicated thread owns the browser (Playwright's sync API is thread-bound and an
+  `assist` page must outlive the HTTP request). The worker restarts transparently after `shutdown()` or a crash and
+  fails queued calls instead of letting them hang. Résumés/cover letters are rendered to real PDFs with headless
+  Chromium before upload.
+* Per-user preferences live in `user_settings` (`automation` → `{site: off|assist|auto}`); `auto` can only be
+  enabled with `acknowledge_terms=true`, and every change is audit-logged.
+
+---
+
+## 8. Extension points
 
 | To add… | Do this |
 | --- | --- |
@@ -290,8 +334,11 @@ application is actually submitted. `agents/searches.py` + `scheduler.py` re-run 
 
 ---
 
-## 8. Cross-cutting concerns
+## 9. Cross-cutting concerns
 
+* **Web hardening** — CSP (`script-src 'self'`, no inline scripts), `X-Frame-Options: DENY`, `nosniff`, `no-store` on
+  API responses, HSTS in production, CSV-export formula neutralisation, bounded uploads and input sizes. Behind a
+  reverse proxy run uvicorn with `--proxy-headers` so the rate limiter sees real client IPs.
 * **Security** — PBKDF2-SHA256 (200k iterations) password hashes, HMAC-signed expiring bearer tokens, constant-time
   comparisons, `SECRET_KEY` required in production, secrets only via environment, upload size/type limits,
   escaped UI output. Use HTTPS (TLS terminated by your proxy) in production.
@@ -302,7 +349,7 @@ application is actually submitted. `agents/searches.py` + `scheduler.py` re-run 
 * **Analytics honesty** — `analytics.confirmed` contains measured counts; anything inferred (e.g. time saved)
   lives under `estimates` with its basis stated.
 
-## 9. Scaling path (when needed, not before)
+## 10. Scaling path (when needed, not before)
 
 1. SQLite → PostgreSQL (`DATABASE_URL`); add Alembic migrations (tables are created with `create_all` today).
 2. Replace FastAPI `BackgroundTasks` with a worker queue (Celery/RQ/Arq). `run_workflow(ctx, run_id)` is already
