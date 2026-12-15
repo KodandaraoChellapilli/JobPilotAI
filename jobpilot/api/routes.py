@@ -38,7 +38,7 @@ def job_out(job: M.Job, match: M.Match | None = None, full: bool = False) -> dic
     d = {"id": job.id, "title": job.title, "company": job.company, "location": job.location, "work_mode": job.work_mode,
          "salary_min": job.salary_min, "salary_max": job.salary_max, "url": job.url, "source": job.source, "seen_in": job.seen_in,
          "required_skills": job.required_skills, "preferred_skills": job.preferred_skills, "min_years": job.min_years,
-         "bookmarked": job.bookmarked, "status": job.status,
+         "bookmarked": job.bookmarked, "status": job.status, "posted_at": job.posted_at, "employment_type": job.employment_type,
          "score": match.score if match else None, "match": match.detail if match and full else None,
          "trust": trust_score({"description": job.description, "company": job.company, "salary_min": job.salary_min,
                                "posted_at": job.posted_at, "required_skills": job.required_skills, "preferred_skills": job.preferred_skills})}
@@ -198,21 +198,53 @@ def import_job(body: S.ImportJob, ctx: AgentContext = Depends(get_ctx)):
 
 
 @router.get("/jobs")
-def list_jobs(min_score: float = 0, bookmarked: bool | None = None, q: str = "", ctx: AgentContext = Depends(get_ctx)):
+def list_jobs(min_score: float = 0, bookmarked: bool | None = None, q: str = "", location: str = "", work_mode: str = "", source: str = "",
+              salary_min: int = 0, employment_type: str = "", skill: str = "", posted_within_days: int = 0, sort: str = "score",
+              limit: int = 200, offset: int = 0, ctx: AgentContext = Depends(get_ctx)):
+    """Search and filter the user's stored jobs. sort: score | salary | newest."""
+    from datetime import date, datetime, timedelta
     jobs = ctx.db.scalars(select(M.Job).where(M.Job.user_id == ctx.user.id)).all()
     latest: dict[int, M.Match] = {}          # one query for all matches instead of one per job
     for m in ctx.db.scalars(select(M.Match).where(M.Match.user_id == ctx.user.id).order_by(M.Match.id)).all():
         latest[m.job_id] = m
+    cutoff = (date.today() - timedelta(days=posted_within_days)).isoformat() if posted_within_days else ""
     out = []
     for j in jobs:
         if bookmarked is not None and j.bookmarked != bookmarked:
             continue
-        if q and q.lower() not in f"{j.title} {j.company}".lower():
+        hay = f"{j.title} {j.company} {j.description}".lower()
+        if q and not all(t in hay for t in q.lower().split()):
+            continue
+        if location and location.lower() not in j.location.lower() and not (j.work_mode == "remote" and "remote" in location.lower()):
+            continue
+        if work_mode and j.work_mode != work_mode:
+            continue
+        if source and source != j.source and source not in j.seen_in:
+            continue
+        if salary_min and not ((j.salary_max or j.salary_min or 0) >= salary_min):
+            continue
+        if employment_type and employment_type.lower() not in (j.employment_type or "").lower():
+            continue
+        if skill and skill.lower() not in {x.lower() for x in j.required_skills + j.preferred_skills}:
+            continue
+        if cutoff and not (j.posted_at[:10] >= cutoff):
             continue
         m = latest.get(j.id)
         if (m.score if m else 0) >= min_score:
             out.append(job_out(j, m))
-    return sorted(out, key=lambda j: -(j["score"] or 0))
+    key = {"salary": lambda j: -(j["salary_max"] or j["salary_min"] or 0), "newest": lambda j: "".join(chr(255 - ord(c)) for c in (j.get("posted_at") or "0"))}
+    out.sort(key=key.get(sort, lambda j: -(j["score"] or 0)))
+    return out[max(offset, 0): max(offset, 0) + min(max(limit, 1), 500)]
+
+
+@router.get("/jobs/recommendations")
+def job_recommendations(limit: int = 10, min_score: float = 0, ctx: AgentContext = Depends(get_ctx)):
+    """AI-ranked jobs you have not applied to yet, each with the reasons and concerns behind its rank."""
+    from ..agents import recommend
+    try:
+        return recommend.recommend(ctx, min(limit, 50), min_score)
+    except AgentError as e:
+        raise _http(e) from None
 
 
 @router.get("/jobs/{job_id}")

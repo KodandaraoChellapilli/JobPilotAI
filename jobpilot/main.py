@@ -44,7 +44,7 @@ def create_app(settings: Settings | None = None, *, llm=None, sources=None, conn
     app.state.settings = settings
     app.state.engine, app.state.session_factory = make_session_factory(settings.database_url)
     app.state.llm = llm or build_provider(settings)
-    app.state.sources = sources if sources is not None else build_sources(settings.job_sources)
+    app.state.sources = sources if sources is not None else build_sources(settings.job_sources, settings)
     app.state.login_limiter = RateLimiter(max_events=8, window_seconds=300)       # failed logins per email
     app.state.register_limiter = RateLimiter(max_events=20, window_seconds=3600)  # sign-ups per client IP
     app.state.connectors = connectors if connectors is not None else build_connectors(settings)
