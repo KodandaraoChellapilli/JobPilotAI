@@ -581,8 +581,8 @@ def insights_skill_impact(min_score: float = 0, ctx: AgentContext = Depends(get_
     """What-if: how much would learning each missing skill raise your scores across your jobs?"""
     try:
         p = ctx.profile_dict()
-    except AgentError as e:
-        raise _http(e) from None
+    except AgentError:
+        return {"jobs_considered": 0, "skills": []}      # no profile yet: nothing to simulate (not an error)
     jobs = [analysis.job_dict(j) for j in ctx.db.scalars(select(M.Job).where(M.Job.user_id == ctx.user.id)).all()]
     return {"jobs_considered": len(jobs), "skills": skill_impact(p, jobs)}
 

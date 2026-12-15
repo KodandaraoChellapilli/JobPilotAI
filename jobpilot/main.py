@@ -60,6 +60,8 @@ def create_app(settings: Settings | None = None, *, llm=None, sources=None, conn
         h.setdefault("Referrer-Policy", "no-referrer")
         if path.startswith("/api"):
             h["Cache-Control"] = "no-store"          # responses hold private data
+        else:
+            h["Cache-Control"] = "no-cache"          # always revalidate UI files so app.js/index.html never go out of sync
         if not path.startswith(("/docs", "/redoc", "/openapi.json")):   # Swagger UI needs inline scripts
             h.setdefault("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
                          "img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")

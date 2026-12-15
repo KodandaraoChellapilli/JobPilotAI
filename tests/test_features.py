@@ -85,8 +85,9 @@ def test_skill_impact_endpoint(client, user):
     assert keys == sorted(keys)
 
 
-def test_skill_impact_requires_profile(client, auth):
-    assert client.get("/api/insights/skill-impact", headers=auth).status_code == 400
+def test_skill_impact_without_profile_is_empty_not_an_error(client, auth):
+    r = client.get("/api/insights/skill-impact", headers=auth)
+    assert r.status_code == 200 and r.json() == {"jobs_considered": 0, "skills": []}
 
 
 # ---------------------------------------------------------------- mock interview feedback

@@ -81,6 +81,7 @@ def test_security_headers_and_caching(client, user):
     assert "<script>" not in r.text and 'src="theme.js"' in r.text                      # no inline script -> CSP can forbid them
     api = client.get("/api/me", headers=user)
     assert api.headers["Cache-Control"] == "no-store" and "Content-Security-Policy" in api.headers
+    assert client.get("/app.js").headers["Cache-Control"] == "no-cache"                  # UI files revalidate, never go stale
     assert "Content-Security-Policy" not in client.get("/docs").headers                  # Swagger UI needs its own inline script
 
 
