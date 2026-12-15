@@ -15,9 +15,9 @@ def skill_impact(profile: dict, jobs: list[dict], top: int = 10) -> list[dict]:
     out = []
     for skill, n in freq.most_common(25):
         boosted = {**profile, "skills": [*profile.get("skills", []), skill]}
-        deltas = [score_match(boosted, j)["score"] - b for j, b in zip(jobs, base)]
+        deltas = [score_match(boosted, j)["score"] - b for j, b in zip(jobs, base, strict=True)]
         gains = [d for d in deltas if d > 0]
-        crossing = sum(1 for d, b in zip(deltas, base) if b < THRESHOLD <= b + d)
+        crossing = sum(1 for d, b in zip(deltas, base, strict=True) if b < THRESHOLD <= b + d)
         out.append({
             "skill": skill, "requested_in_jobs": n, "jobs_improved": len(gains),
             "avg_gain": round(sum(gains) / len(gains), 1) if gains else 0.0,

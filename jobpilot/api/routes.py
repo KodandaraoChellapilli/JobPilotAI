@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from datetime import datetime
-
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from sqlalchemy import delete, select
@@ -19,7 +17,7 @@ from ..services.trust import trust_score
 from ..services.security import hash_password, make_token, verify_password
 from ..services.skills import canonical
 from . import schemas as S
-from .deps import current_user, get_ctx, get_db
+from .deps import get_ctx, get_db
 
 router = APIRouter(prefix="/api")
 
@@ -111,7 +109,7 @@ def me(ctx: AgentContext = Depends(get_ctx)):
 def delete_account(ctx: AgentContext = Depends(get_ctx)):
     """Erase everything we hold about the user (README: users can delete their information)."""
     uid = ctx.user.id
-    for model in (M.SavedSearch, M.Notification, M.UsageRecord, M.Application, M.ResumeVersion, M.Match, M.Job, M.WorkflowRun, M.Profile, M.AuditLog):
+    for model in (M.UserSetting, M.SavedSearch, M.Notification, M.UsageRecord, M.Application, M.ResumeVersion, M.Match, M.Job, M.WorkflowRun, M.Profile, M.AuditLog):
         ctx.db.execute(delete(model).where(model.user_id == uid))
     ctx.db.delete(ctx.user)
 
@@ -148,6 +146,8 @@ def put_profile(body: S.ProfileIn, ctx: AgentContext = Depends(get_ctx)):
     for k, v in body.model_dump(exclude_unset=True).items():
         if k == "skills" and v is not None:
             v = list(dict.fromkeys(canonical(s) for s in v if s.strip()))
+        if k == "experience" and v is not None:
+            v = [e.model_dump() for e in body.experience]      # keep defaults: exclude_unset would drop company/dates/bullets
         setattr(p, k, v)
     ledger.audit(ctx.db, ctx.user.id, "profile_updated", fields=list(body.model_dump(exclude_unset=True)))
     ctx.db.flush()
@@ -165,9 +165,9 @@ async def parse_resume_file(file: UploadFile = File(...), ctx: AgentContext = De
     name = (file.filename or "").lower()
     if not name.endswith((".txt", ".md")):
         raise HTTPException(415, "Only .txt and .md resumes are supported right now. Paste the text of PDF/Word resumes instead.")
-    raw = await file.read()
+    raw = await file.read(1_000_001)          # never buffer more than the limit
     if len(raw) > 1_000_000:
-        raise HTTPException(413, "File too large")
+        raise HTTPException(413, "File too large (limit 1 MB)")
     return parse_resume_text(raw.decode("utf-8", errors="replace"))
 
 
@@ -177,7 +177,7 @@ def search_jobs(body: S.SearchIn, ctx: AgentContext = Depends(get_ctx)):
     try:
         ctx.profile()
     except AgentError as e:
-        raise _http(e)
+        raise _http(e) from None
     res = discovery.discover(ctx, body.query, body.location, body.remote, body.sources)
     out = [job_out(j, analysis.analyze_job(ctx, j)) for j in res["new"]]
     out.sort(key=lambda j: -(j["score"] or 0))
@@ -200,13 +200,16 @@ def import_job(body: S.ImportJob, ctx: AgentContext = Depends(get_ctx)):
 @router.get("/jobs")
 def list_jobs(min_score: float = 0, bookmarked: bool | None = None, q: str = "", ctx: AgentContext = Depends(get_ctx)):
     jobs = ctx.db.scalars(select(M.Job).where(M.Job.user_id == ctx.user.id)).all()
+    latest: dict[int, M.Match] = {}          # one query for all matches instead of one per job
+    for m in ctx.db.scalars(select(M.Match).where(M.Match.user_id == ctx.user.id).order_by(M.Match.id)).all():
+        latest[m.job_id] = m
     out = []
     for j in jobs:
         if bookmarked is not None and j.bookmarked != bookmarked:
             continue
         if q and q.lower() not in f"{j.title} {j.company}".lower():
             continue
-        m = analysis.latest_match(ctx, j.id)
+        m = latest.get(j.id)
         if (m.score if m else 0) >= min_score:
             out.append(job_out(j, m))
     return sorted(out, key=lambda j: -(j["score"] or 0))
@@ -224,7 +227,7 @@ def rescore(job_id: int, ctx: AgentContext = Depends(get_ctx)):
     try:
         return job_out(j, analysis.analyze_job(ctx, j), full=True)
     except AgentError as e:
-        raise _http(e)
+        raise _http(e) from None
 
 
 @router.post("/jobs/{job_id}/bookmark")
@@ -250,7 +253,7 @@ def tailor_resume(job_id: int, ctx: AgentContext = Depends(get_ctx)):
     try:
         return resume_out(resume_agent.tailor(ctx, j), True)
     except AgentError as e:
-        raise _http(e)
+        raise _http(e) from None
     except ledger.LimitExceeded as e:
         raise HTTPException(402, str(e))
 
@@ -260,7 +263,7 @@ def base_resume(ctx: AgentContext = Depends(get_ctx)):
     try:
         return resume_out(resume_agent.tailor(ctx, None), True)
     except AgentError as e:
-        raise _http(e)
+        raise _http(e) from None
 
 
 @router.get("/resumes")
@@ -293,9 +296,7 @@ def export_resume(rid: int, format: str = "md", ctx: AgentContext = Depends(get_
     if format in ("md", "txt"):
         return PlainTextResponse(r.text, headers={"Content-Disposition": f'attachment; filename="resume-{rid}.{format}"'})
     if format == "html":  # print-friendly: use the browser's "Save as PDF"
-        import html
-        body = html.escape(r.text).replace("\n", "<br>")
-        return HTMLResponse(f"<html><head><meta charset=utf-8><style>body{{font:14px/1.5 Georgia,serif;max-width:760px;margin:2em auto}}</style></head><body>{body}</body></html>")
+        return HTMLResponse(resume_agent.render_html(r.text))
     raise HTTPException(400, "format must be md, txt or html (PDF/DOCX export is planned)")
 
 
@@ -306,7 +307,7 @@ def prepare_application(job_id: int, ctx: AgentContext = Depends(get_ctx)):
     try:
         return app_out(app_agent.prepare(ctx, j), j)
     except AgentError as e:
-        raise _http(e)
+        raise _http(e) from None
     except ledger.LimitExceeded as e:
         raise HTTPException(402, str(e))
 
@@ -319,6 +320,13 @@ def list_applications(status: str | None = None, ctx: AgentContext = Depends(get
     return [app_out(a, ctx.db.get(M.Job, a.job_id)) for a in ctx.db.scalars(q).all()]
 
 
+def _csv_safe(value) -> str:
+    """Spreadsheet formula injection: job titles/companies come from untrusted sources, so a cell like
+    '=HYPERLINK(...)' must never be interpreted as a formula when the CSV is opened in Excel/Sheets."""
+    t = str(value)
+    return "'" + t if t[:1] in ("=", "+", "-", "@", "\t", "\r") else t
+
+
 @router.get("/applications/export", response_class=PlainTextResponse)
 def export_applications(ctx: AgentContext = Depends(get_ctx)):
     import csv, io
@@ -327,7 +335,7 @@ def export_applications(ctx: AgentContext = Depends(get_ctx)):
     w.writerow(["id", "company", "title", "status", "confirmation", "follow_up", "notes"])
     for a in ctx.db.scalars(select(M.Application).where(M.Application.user_id == ctx.user.id)).all():
         j = ctx.db.get(M.Job, a.job_id)
-        w.writerow([a.id, j.company, j.title, a.status, a.confirmation_ref, a.follow_up_date, a.notes])
+        w.writerow([_csv_safe(x) for x in (a.id, j.company, j.title, a.status, a.confirmation_ref, a.follow_up_date, a.notes)])
     return PlainTextResponse(buf.getvalue(), media_type="text/csv")
 
 
@@ -335,14 +343,14 @@ def _app(ctx, app_id) -> M.Application:
     try:
         return app_agent.get_app(ctx, app_id)
     except AgentError as e:
-        raise _http(e)
+        raise _http(e) from None
 
 
 def _guard(fn, *a, **kw):
     try:
         return fn(*a, **kw)
     except AgentError as e:
-        raise _http(e)
+        raise _http(e) from None
 
 
 @router.get("/applications/{app_id}")
@@ -366,13 +374,86 @@ def approve_application(app_id: int, ctx: AgentContext = Depends(get_ctx)):
     return app_out(_guard(app_agent.approve, ctx, _app(ctx, app_id)))
 
 
+AUTOMATION_SITES = {"greenhouse": "Greenhouse", "lever": "Lever", "ashby": "Ashby", "workable": "Workable"}
+MODES = ("off", "assist", "auto")
+
+
+def _automation(ctx: AgentContext) -> dict:
+    row = ctx.db.scalar(select(M.UserSetting).where(M.UserSetting.user_id == ctx.user.id, M.UserSetting.key == "automation"))
+    saved = row.value if row else {}
+    return {site: (saved.get(site) if saved.get(site) in MODES else "assist") for site in AUTOMATION_SITES}
+
+
+@router.get("/connectors")
+def list_connectors(request: Request, ctx: AgentContext = Depends(get_ctx)):
+    conns = request.app.state.connectors
+    modes = _automation(ctx)
+    return {"connectors": [{"name": n, "available": True} for n in conns],
+            "browser_available": "browser" in conns,
+            "install_hint": None if "browser" in conns else "pip install playwright && python -m playwright install chromium",
+            "headless_server": request.app.state.settings.browser_headless,
+            "sites": [{"id": k, "label": v, "mode": modes[k]} for k, v in AUTOMATION_SITES.items()]}
+
+
+@router.put("/settings/automation")
+def put_automation(body: S.AutomationIn, request: Request, ctx: AgentContext = Depends(get_ctx)):
+    """Per-site automation: off | assist (fill, you click Submit) | auto (agent submits; needs explicit acknowledgement)."""
+    bad = [k for k in body.modes if k not in AUTOMATION_SITES]
+    if bad or any(v not in MODES for v in body.modes.values()):
+        raise HTTPException(400, f"Sites: {', '.join(AUTOMATION_SITES)}; modes: {', '.join(MODES)}")
+    if "auto" in body.modes.values():
+        if "browser" not in request.app.state.connectors:
+            raise HTTPException(400, "Browser automation isn't installed on this server.")
+        if not body.acknowledge_terms:
+            raise HTTPException(400, "Auto mode submits applications on your behalf. Set acknowledge_terms=true to confirm you've read the target site's terms and accept responsibility for its use.")
+    cur = _automation(ctx)
+    cur.update(body.modes)
+    row = ctx.db.scalar(select(M.UserSetting).where(M.UserSetting.user_id == ctx.user.id, M.UserSetting.key == "automation"))
+    if row is None:
+        row = M.UserSetting(user_id=ctx.user.id, key="automation", value=cur)
+        ctx.db.add(row)
+    row.value = dict(cur)
+    ledger.audit(ctx.db, ctx.user.id, "automation_settings_changed", modes=body.modes, acknowledged=body.acknowledge_terms)
+    return {"automation": cur}
+
+
+def _pick_connector(request: Request, ctx: AgentContext, job: M.Job, name: str):
+    """Resolve ('auto' | 'manual' | 'browser' | custom) + the user's per-site setting to (connector, mode)."""
+    conns = request.app.state.connectors
+    if name in ("auto", "browser"):
+        b = conns.get("browser")
+        ats = b.supports(job.url) if b else None
+        if name == "browser" and b is None:
+            raise HTTPException(400, "Browser connector isn't installed. pip install playwright && python -m playwright install chromium")
+        if b and ats:
+            mode = _automation(ctx).get(ats, "assist")
+            if mode == "off":
+                if name == "browser":
+                    raise HTTPException(400, f"Automation is turned off for {ats} in your settings.")
+                return conns["manual"], "assist"
+            return b, mode
+        if name == "browser":
+            return b, "assist"   # lets the connector explain why this site isn't supported
+        return conns["manual"], "assist"
+    conn = conns.get(name)
+    if conn is None:
+        raise HTTPException(400, f"Unknown connector '{name}'. Available: {', '.join(conns)}")
+    return conn, "assist"
+
+
 @router.post("/applications/{app_id}/submit")
-def submit_application(app_id: int, request: Request, connector: str = "manual", ctx: AgentContext = Depends(get_ctx)):
+def submit_application(app_id: int, request: Request, connector: str = "auto", ctx: AgentContext = Depends(get_ctx)):
+    a = _app(ctx, app_id)
+    conn, mode = _pick_connector(request, ctx, ctx.db.get(M.Job, a.job_id), connector)
+    return app_out(_guard(app_agent.submit, ctx, a, conn, mode))
+
+
+@router.post("/applications/{app_id}/verify")
+def verify_application(app_id: int, request: Request, connector: str = "browser", ctx: AgentContext = Depends(get_ctx)):
     conn = request.app.state.connectors.get(connector)
     if conn is None:
-        raise HTTPException(400, f"Unknown connector '{connector}'. Available: {', '.join(request.app.state.connectors)}")
-    a = _guard(app_agent.submit, ctx, _app(ctx, app_id), conn)
-    return app_out(a)
+        raise HTTPException(400, f"Unknown connector '{connector}'")
+    return app_out(_guard(app_agent.verify, ctx, _app(ctx, app_id), conn))
 
 
 @router.post("/applications/{app_id}/confirm")
@@ -425,7 +506,7 @@ def start_workflow(body: S.WorkflowIn, request: Request, bg: BackgroundTasks, ct
     try:
         ctx.profile()
     except AgentError as e:
-        raise _http(e)
+        raise _http(e) from None
     run = orchestrator.create_run(ctx, body.model_dump())
     ctx.db.commit()  # the background task opens its own session
     bg.add_task(_run_in_background, request.app, ctx.user.id, run.id)
@@ -471,7 +552,7 @@ def _job_profile_pair(ctx: AgentContext, job_id: int):
     try:
         return j, ctx.profile_dict()
     except AgentError as e:
-        raise _http(e)
+        raise _http(e) from None
 
 
 @router.get("/jobs/{job_id}/evidence")
@@ -501,7 +582,7 @@ def insights_skill_impact(min_score: float = 0, ctx: AgentContext = Depends(get_
     try:
         p = ctx.profile_dict()
     except AgentError as e:
-        raise _http(e)
+        raise _http(e) from None
     jobs = [analysis.job_dict(j) for j in ctx.db.scalars(select(M.Job).where(M.Job.user_id == ctx.user.id)).all()]
     return {"jobs_considered": len(jobs), "skills": skill_impact(p, jobs)}
 

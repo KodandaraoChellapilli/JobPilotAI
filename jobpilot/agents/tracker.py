@@ -6,8 +6,7 @@ from datetime import date
 
 from sqlalchemy import select
 
-from ..models import Application, Job, Match, Notification, Profile
-from ..services import ledger
+from ..models import Application, Job, Match, Profile
 from ..services.matching import WEIGHTS  # noqa: F401
 from .application import TERMINAL, _log
 from .base import AgentContext, AgentError

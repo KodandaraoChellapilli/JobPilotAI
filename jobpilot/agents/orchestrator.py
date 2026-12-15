@@ -5,7 +5,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from ..models import Application, Job, WorkflowRun
+from sqlalchemy import select
+
+from ..models import Application, Job, Match, WorkflowRun
 from ..services import ledger
 from . import analysis, application, discovery
 from .base import AgentContext, AgentError
@@ -95,9 +97,15 @@ def _state(run: WorkflowRun, **kw) -> None:
 def _discover(ctx, run):
     p = run.params
     res = discovery.discover(ctx, p.get("query", ""), p.get("location", ""), p.get("remote"), p.get("sources"))
-    # re-runs also consider already-known jobs matching the query that were never scored
-    _state(run, job_ids=[j.id for j in res["new"]], duplicates=res["duplicates"], source_errors=res["errors"])
-    return f"{len(res['new'])} new, {res['duplicates']} duplicates" + (f", errors: {res['errors']}" if res["errors"] else "")
+    # Re-runs must also consider jobs found earlier (e.g. before the profile existed) that were never scored.
+    scored = set(ctx.db.scalars(select(Match.job_id).where(Match.user_id == ctx.user.id)))
+    terms = [t for t in p.get("query", "").lower().split() if t]
+    new_ids = {j.id for j in res["new"]}
+    known = [j.id for j in ctx.db.scalars(select(Job).where(Job.user_id == ctx.user.id)).all()
+             if j.id not in scored and j.id not in new_ids and (not terms or any(t in f"{j.title} {j.description}".lower() for t in terms))]
+    ids = [j.id for j in res["new"]] + known
+    _state(run, job_ids=ids, duplicates=res["duplicates"], source_errors=res["errors"])
+    return f"{len(res['new'])} new, {len(known)} earlier unscored, {res['duplicates']} duplicates" + (f", errors: {res['errors']}" if res["errors"] else "")
 
 
 def _analyze(ctx, run):

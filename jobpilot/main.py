@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
-from .agents.application import ManualConnector
+from .connectors import build_connectors
 from .api.routes import router
 from .config import Settings
 from .db import make_session_factory
@@ -33,6 +33,9 @@ def create_app(settings: Settings | None = None, *, llm=None, sources=None, conn
         yield
         if task:
             task.cancel()
+        for c in app.state.connectors.values():
+            if hasattr(c, "shutdown"):
+                c.shutdown()
 
     app = FastAPI(title="JobPilotAI", version=__version__, lifespan=lifespan,
                   description="AI job search & application agent with human approval gates")
@@ -42,11 +45,27 @@ def create_app(settings: Settings | None = None, *, llm=None, sources=None, conn
     app.state.sources = sources if sources is not None else build_sources(settings.job_sources)
     app.state.login_limiter = RateLimiter(max_events=8, window_seconds=300)       # failed logins per email
     app.state.register_limiter = RateLimiter(max_events=20, window_seconds=3600)  # sign-ups per client IP
-    app.state.connectors = connectors or {"manual": ManualConnector()}
+    app.state.connectors = connectors if connectors is not None else build_connectors(settings)
 
     @app.exception_handler(LimitExceeded)
     async def _limit(_: Request, exc: LimitExceeded):
         return JSONResponse({"detail": str(exc)}, status_code=402)
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        resp = await call_next(request)
+        h, path = resp.headers, request.url.path
+        h.setdefault("X-Content-Type-Options", "nosniff")
+        h.setdefault("X-Frame-Options", "DENY")
+        h.setdefault("Referrer-Policy", "no-referrer")
+        if path.startswith("/api"):
+            h["Cache-Control"] = "no-store"          # responses hold private data
+        if not path.startswith(("/docs", "/redoc", "/openapi.json")):   # Swagger UI needs inline scripts
+            h.setdefault("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                         "img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        if settings.app_env == "production":
+            h.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        return resp
 
     app.include_router(router)
     if WEB_DIR.exists():
