@@ -53,6 +53,9 @@ class Settings:
     token_ttl_seconds: int = 60 * 60 * 12
     high_match_threshold: int = 75
     saved_search_interval_minutes: int = 0   # 0 = scheduler off
+    browser_headless: bool = False           # assist mode needs a visible browser; set true on servers (auto mode only)
+    browser_channel: str = ""                # "chrome" / "msedge" to use an installed browser instead of bundled Chromium
+    connector_extra_hosts: tuple[str, ...] = ()  # dev/test only: local replicas of ATS pages, e.g. 127.0.0.1
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -66,6 +69,9 @@ class Settings:
             anthropic_model=e("ANTHROPIC_MODEL", "claude-sonnet-5-5"),
             job_sources=tuple(x.strip() for x in e("JOB_SOURCES", "sample").split(",") if x.strip()),
             saved_search_interval_minutes=int(e("SAVED_SEARCH_INTERVAL_MINUTES", "0") or 0),
+            browser_headless=e("BROWSER_HEADLESS", "false").lower() in ("1", "true", "yes"),
+            browser_channel=e("BROWSER_CHANNEL", ""),
+            connector_extra_hosts=tuple(x.strip().lower() for x in e("CONNECTOR_EXTRA_HOSTS", "").split(",") if x.strip()),
         )
         if e("SECRET_KEY"):
             s.secret_key = e("SECRET_KEY")  # type: ignore[assignment]

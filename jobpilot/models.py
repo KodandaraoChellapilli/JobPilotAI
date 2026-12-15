@@ -173,3 +173,13 @@ class SavedSearch(Base):
     last_run: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_new: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class UserSetting(Base):
+    """Per-user preferences, e.g. key='automation' -> {'greenhouse': 'assist', 'lever': 'auto'}."""
+    __tablename__ = "user_settings"
+    __table_args__ = (UniqueConstraint("user_id", "key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    key: Mapped[str] = mapped_column(String(60))
+    value: Mapped[dict] = mapped_column(JSON, default=dict)

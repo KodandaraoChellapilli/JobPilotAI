@@ -9,7 +9,6 @@ from ..services.experience import total_years
 from ..services.skills import extract_skills
 from ..services.truth_guard import check_resume_facts, validate_generated
 from .base import AgentContext, AgentError
-from .analysis import latest_match
 
 
 def _relevance(bullet: str, job: Job) -> int:
@@ -17,6 +16,13 @@ def _relevance(bullet: str, job: Job) -> int:
     hits = sum(1 for s in extract_skills(bullet) if s.lower() in wanted)
     title_words = {w for w in re.findall(r"[a-z]{4,}", job.title.lower())}
     return hits * 3 + len(title_words & set(re.findall(r"[a-z]{4,}", bullet.lower())))
+
+
+def render_html(text: str) -> str:
+    """Print-friendly HTML (also what the browser connector turns into the PDF it uploads)."""
+    import html
+    return ("<html><head><meta charset=utf-8><style>body{font:14px/1.5 Georgia,serif;max-width:760px;margin:2em auto}</style></head><body>"
+            + html.escape(text).replace("\n", "<br>") + "</body></html>")
 
 
 def render_text(c: dict) -> str:
@@ -30,7 +36,7 @@ def render_text(c: dict) -> str:
     if c.get("experience"):
         out.append("## Experience")
         for e in c["experience"]:
-            out.append(f"**{e['title']}** - {e['company']} ({e.get('start', '')} - {e.get('end', '')})")
+            out.append(f"**{e.get('title', '')}**" + (f" - {e['company']}" if e.get("company") else "") + f" ({e.get('start', '')} - {e.get('end', '')})")
             out += [f"- {b}" for b in e.get("bullets", [])]
             out.append("")
     for key, title in (("projects", "Projects"), ("education", "Education"), ("certifications", "Certifications")):

@@ -31,6 +31,9 @@ class Connector(Protocol):
 
     def submit(self, job: Job, payload: dict) -> SubmissionResult: ...
 
+    # optional: connectors that keep a page open (assist mode) can also implement
+    #   verify(job, key) -> SubmissionResult     to look for the employer's confirmation
+
 
 class ManualConnector:
     """Default connector: assembles the package and tells the user how to finish. Never claims success."""
@@ -124,13 +127,17 @@ def approve(ctx: AgentContext, app: Application) -> Application:
     return app
 
 
-def submit(ctx: AgentContext, app: Application, connector: Connector) -> Application:
+def submit(ctx: AgentContext, app: Application, connector: Connector, mode: str = "assist") -> Application:
     if app.status not in ("approved", "failed"):
         raise AgentError(f"Applications must be approved before submission (status: {app.status}).")
     job = ctx.db.get(Job, app.job_id)
     rv = ctx.db.get(ResumeVersion, app.resume_version_id)
+    prof = ctx.profile_dict()
     payload = {"resume": rv.content, "resume_text": rv.text, "cover_letter": app.cover_letter,
-               "answers": {k: v["answer"] for k, v in app.answers.items()}}
+               "answers": {k: v["answer"] for k, v in app.answers.items()},
+               "contact": {"name": rv.content.get("name", ""), "email": rv.content.get("email", ""), "phone": rv.content.get("phone", "")},
+               "extras": {k: v for k, v in (prof.get("answers") or {}).items() if k in ("linkedin", "website", "city")},
+               "mode": mode, "application_id": app.id}
     try:
         res = connector.submit(job, payload)
     except ManualInterruption as exc:
@@ -149,8 +156,25 @@ def submit(ctx: AgentContext, app: Application, connector: Connector) -> Applica
         _log(app, "submitted", reference=res.reference, via=connector.name)
     else:
         app.status = "needs_verification"
-        _log(app, "needs_verification", message=res.message, via=connector.name)
+        _log(app, "needs_verification", message=res.message, via=connector.name, mode=mode)
     ctx.audit("application", "submission_attempted", application_id=app.id, status=app.status, connector=connector.name)
+    return app
+
+
+def verify(ctx: AgentContext, app: Application, connector: Connector) -> Application:
+    """Ask the connector whether the employer's confirmation is now visible (assist mode)."""
+    if app.status not in ("needs_verification", "needs_manual"):
+        raise AgentError(f"Nothing to verify for an application in status '{app.status}'.")
+    if not hasattr(connector, "verify"):
+        raise AgentError("This connector can't verify; use 'I submitted it' once you have the employer's confirmation.")
+    job = ctx.db.get(Job, app.job_id)
+    res = connector.verify(job, app.id)
+    if res.confirmed and res.reference:
+        app.status, app.confirmation_ref = "submitted", res.reference
+        _log(app, "submitted", reference=res.reference, via=f"{connector.name}:verified")
+        ctx.audit("application", "submission_verified", application_id=app.id, connector=connector.name)
+    else:
+        _log(app, "verify_pending", message=res.message)
     return app
 
 
