@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JobPilotAI</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">✈ JobPilot<span>AI</span></div>
+  <nav id="nav" hidden>
+    <a data-tab="dashboard">Dashboard</a><a data-tab="profile">Profile</a><a data-tab="jobs">Jobs</a>
+    <a data-tab="applications">Applications</a><a data-tab="activity">Activity</a>
+  </nav>
+  <div id="who" hidden><span id="whoText"></span> <button class="link" id="logout">Sign out</button></div>
+</header>
+<div id="toast" role="status"></div>
+<main id="view"></main>
+<script src="app.js"></script>
+</body>
+</html>

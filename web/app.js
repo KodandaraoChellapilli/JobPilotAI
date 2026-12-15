@@ -1,0 +1,226 @@
+"use strict";
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let token = localStorage.getItem("jp_token"), tab = "dashboard", me = null;
+
+async function api(path, opts = {}) {
+  const r = await fetch("/api" + path, {
+    method: opts.method || "GET",
+    headers: {"Content-Type": "application/json", ...(token ? {Authorization: "Bearer " + token} : {})},
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  if (r.status === 401 && token) { signOut(); throw new Error("Session expired - please sign in again."); }
+  const ct = r.headers.get("content-type") || "";
+  const data = r.status === 204 ? null : ct.includes("json") ? await r.json() : await r.text();
+  if (!r.ok) throw new Error(typeof data === "object" && data?.detail ? (Array.isArray(data.detail) ? data.detail.map(d => d.msg).join("; ") : data.detail) : "Request failed");
+  return data;
+}
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); setTimeout(() => t.classList.remove("show"), 3200); }
+const act = fn => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message); } };
+function signOut() { localStorage.removeItem("jp_token"); token = null; boot(); }
+
+const pill = s => {
+  const good = ["submitted", "interview", "offer", "approved", "completed", "done"], bad = ["failed", "rejected", "cancelled"];
+  return `<span class="pill ${good.includes(s) ? "good" : bad.includes(s) ? "bad" : "wait"}">${esc(s.replace(/_/g, " "))}</span>`;
+};
+const scoreCls = s => s >= 75 ? "hi" : s < 50 ? "lo" : "";
+
+// ---------------------------------------------------------------- auth
+function authView() {
+  $("#nav").hidden = $("#who").hidden = true;
+  $("#view").innerHTML = `<div class="card auth"><h2>Welcome to JobPilotAI</h2>
+    <p class="mute">Your AI job-search agent. It prepares everything - you approve every application.</p>
+    <label>Email</label><input id="em" type="email" autocomplete="username">
+    <label>Password (8+ characters)</label><input id="pw" type="password" autocomplete="current-password">
+    <div class="row" style="margin-top:14px"><button id="login">Sign in</button><button class="sec" id="reg">Create account</button></div></div>`;
+  const go = path => act(async () => {
+    const r = await api(path, {method: "POST", body: {email: $("#em").value, password: $("#pw").value}});
+    token = r.token; localStorage.setItem("jp_token", token); boot();
+  });
+  $("#login").onclick = go("/auth/login"); $("#reg").onclick = go("/auth/register");
+}
+
+// ---------------------------------------------------------------- dashboard
+async function dashboard() {
+  const [a, notes, runs] = await Promise.all([api("/analytics"), api("/notifications"), api("/workflows")]);
+  const c = a.confirmed, u = me.usage;
+  const stat = (n, l) => `<div class="card stat"><b>${n ?? "–"}</b><span>${l}</span></div>`;
+  $("#view").innerHTML = `
+  <div class="grid">${stat(c.jobs_discovered, "jobs discovered")}${stat(c.applications_prepared, "applications prepared")}${stat(c.applications_submitted, "submitted (confirmed)")}
+    ${stat(c.response_rate_pct == null ? null : c.response_rate_pct + "%", "response rate")}${stat(c.interview_rate_pct == null ? null : c.interview_rate_pct + "%", "interview rate")}</div>
+  <div class="card"><h2>Run the agent</h2>
+    <p class="mute">Searches, scores and prepares applications for your review. It never submits anything by itself.</p>
+    <div class="row"><input class="grow" id="wq" placeholder="Job title or skill, e.g. data engineer"><input id="wmin" type="number" value="60" style="width:90px" title="Minimum match score">
+    <button id="wgo">Run pipeline</button></div>
+    ${runs.slice(0, 3).map(r => `<div class="row mute" style="margin-top:8px">Run #${r.id} ${pill(r.status)}<span class="steps">${r.steps.map(s => `${pill(s.status)} ${esc(s.name)}`).join(" → ")}</span><span>${esc(r.state.summary || r.error || "")}</span>
+      ${["failed", "cancelled"].includes(r.status) ? `<button class="link" data-resume="${r.id}">resume</button>` : ""}${r.status === "running" ? `<button class="link" data-stop="${r.id}">stop</button>` : ""}</div>`).join("")}</div>
+  <div class="grid"><div class="card"><h2>Notifications</h2>${[...notes.due_followups, ...notes.items].slice(0, 8).map(n => `<div>• ${esc(n.message)}</div>`).join("") || '<span class="mute">Nothing yet.</span>'}</div>
+  <div class="card"><h2>Skills to learn</h2>${a.missing_skill_recommendations.map(m => `<span class="tag miss">${esc(m.skill)} · ${m.requested_in_jobs}</span>`).join("") || '<span class="mute">Search for jobs to see gaps.</span>'}</div>
+  <div class="card"><h2>Plan & usage</h2><div>${esc(u.plan)} plan</div><div class="mute">${u.used.applications_prepared}/${u.limits.applications_prepared} applications · ${u.used.llm_calls}/${u.limits.llm_calls} AI calls this month</div>
+    <div class="mute" style="margin-top:6px">${esc(a.estimates.basis)}</div></div></div>`;
+  $("#wgo").onclick = act(async () => { await api("/workflows", {method: "POST", body: {query: $("#wq").value, min_score: +$("#wmin").value}}); toast("Pipeline started"); setTimeout(render, 1500); });
+  document.querySelectorAll("[data-resume]").forEach(b => b.onclick = act(async () => { await api(`/workflows/${b.dataset.resume}/resume`, {method: "POST"}); setTimeout(render, 1200); }));
+  document.querySelectorAll("[data-stop]").forEach(b => b.onclick = act(async () => { await api(`/workflows/${b.dataset.stop}/cancel`, {method: "POST"}); render(); }));
+}
+
+// ---------------------------------------------------------------- profile
+const lines = v => (v || []).join("\n"), split = s => s.split("\n").map(x => x.trim()).filter(Boolean);
+async function profile() {
+  const p = (await api("/profile")) || {};
+  const f = (id, l, v = "", t = "input") => `<label>${l}</label><${t} id="${id}" ${t === "input" ? `value="${esc(v)}"` : ""}>${t === "textarea" ? esc(v) : ""}</${t === "textarea" ? "textarea" : "input"}>`.replace(/<\/input>/, "");
+  $("#view").innerHTML = `
+  <div class="card"><h2>Import from resume</h2><p class="mute">Paste your resume text. You'll review the parsed draft before anything is saved.</p>
+    <textarea id="rtext" placeholder="Paste resume text…" style="min-height:120px"></textarea>
+    <div class="row" style="margin-top:8px"><button class="sec" id="parse">Parse resume</button><input type="file" id="rfile" accept=".txt,.md" class="grow"></div><div id="warn" class="warn"></div></div>
+  <div class="card"><h2>Candidate profile</h2>
+    <div class="grid">${f("full_name", "Full name", p.full_name)}${f("email", "Email", p.email)}${f("phone", "Phone", p.phone)}${f("headline", "Headline", p.headline)}</div>
+    ${f("skills", "Skills (comma separated)", (p.skills || []).join(", "))}
+    ${f("target_titles", "Target job titles (one per line)", lines(p.target_titles), "textarea")}
+    <div class="grid">${f("locations", "Preferred locations (comma separated)", (p.locations || []).join(", "))}
+      <div><label>Work preference</label><select id="remote_preference">${["any", "remote", "hybrid", "onsite"].map(o => `<option ${p.remote_preference === o ? "selected" : ""}>${o}</option>`).join("")}</select></div>
+      ${f("salary_min", "Minimum salary", p.salary_min ?? "")}${f("work_authorization", "Work authorization (your words)", p.work_authorization)}
+      <div><label>Requires visa sponsorship?</label><select id="requires_sponsorship"><option value="">(not answered)</option><option value="false" ${p.requires_sponsorship === false ? "selected" : ""}>No</option><option value="true" ${p.requires_sponsorship === true ? "selected" : ""}>Yes</option></select></div>
+      ${f("availability", "Availability / notice period", (p.answers || {}).availability)}</div>
+    <label>Experience (JSON: title, company, start, end, bullets[])</label><textarea id="experience" style="min-height:200px;font-family:monospace">${esc(JSON.stringify(p.experience || [], null, 2))}</textarea>
+    ${f("education", "Education (one per line)", lines(p.education), "textarea")}${f("certifications", "Certifications (one per line)", lines(p.certifications), "textarea")}
+    <p class="mute">Only facts you enter here can appear in resumes, letters or answers.</p>
+    <div class="row"><button id="save">Save profile</button><button class="sec" id="base">Build base resume</button><button class="bad" id="del">Delete my account & data</button></div></div>`;
+  const fill = d => {
+    const set = (id, v) => { if (v !== undefined && v !== null && $("#" + id)) $("#" + id).value = v; };
+    ["full_name", "email", "phone", "headline"].forEach(k => set(k, d[k]));
+    set("skills", (d.skills || []).join(", ")); set("experience", JSON.stringify(d.experience || [], null, 2));
+    set("education", lines(d.education)); set("certifications", lines(d.certifications));
+    $("#warn").innerHTML = (d.warnings || []).map(w => "⚠ " + esc(w)).join("<br>");
+    toast("Draft loaded - review, then Save");
+  };
+  $("#parse").onclick = act(async () => fill(await api("/profile/parse-resume", {method: "POST", body: {text: $("#rtext").value}})));
+  $("#rfile").onchange = act(async e => { $("#rtext").value = await e.target.files[0].text(); $("#parse").click(); });
+  $("#save").onclick = act(async () => {
+    const v = id => $("#" + id).value;
+    let experience; try { experience = JSON.parse(v("experience") || "[]"); } catch { throw new Error("Experience must be valid JSON"); }
+    await api("/profile", {method: "PUT", body: {
+      full_name: v("full_name"), email: v("email"), phone: v("phone"), headline: v("headline"),
+      skills: v("skills").split(",").map(s => s.trim()).filter(Boolean), target_titles: split(v("target_titles")),
+      locations: v("locations").split(",").map(s => s.trim()).filter(Boolean), remote_preference: v("remote_preference"),
+      salary_min: v("salary_min") ? +v("salary_min") : null, work_authorization: v("work_authorization"),
+      requires_sponsorship: v("requires_sponsorship") === "" ? null : v("requires_sponsorship") === "true",
+      answers: {...(p.answers || {}), ...(v("availability") ? {availability: v("availability")} : {})}, experience, education: split(v("education")), certifications: split(v("certifications"))}});
+    toast("Profile saved");
+  });
+  $("#base").onclick = act(async () => { const r = await api("/resumes/base", {method: "POST"}); showResume(r); });
+  $("#del").onclick = act(async () => { if (confirm("Permanently delete your account and all data?")) { await api("/account", {method: "DELETE"}); signOut(); } });
+}
+function showResume(r) {
+  const rep = r.report || {};
+  const d = document.createElement("div"); d.className = "card"; d.innerHTML = `<h2>${esc(r.label)} ${r.approved ? pill("approved") : ""}</h2>
+    ${rep.keyword_coverage != null ? `<div>Keyword coverage: <b>${rep.keyword_coverage}%</b> ${(rep.missing_keywords || []).map(k => `<span class="tag miss">${esc(k)}</span>`).join("")}</div><div class="mute">${esc(rep.note || "")}</div>` : ""}
+    ${[...(rep.ats || []), ...(rep.issues || [])].map(i => `<div class="warn">⚠ ${esc(i)}</div>`).join("")}<pre>${esc(r.text)}</pre>
+    <div class="row"><button id="rap">Approve this resume</button><a href="#" id="rdl">Open printable version</a></div>`;
+  $("#view").prepend(d); d.scrollIntoView();
+  $("#rap", d).onclick = act(async () => { await api(`/resumes/${r.id}/approve`, {method: "POST"}); toast("Resume approved"); });
+  $("#rdl", d).onclick = act(async e => { e.preventDefault(); const h = await api(`/resumes/${r.id}/export?format=html`); const w = window.open(); w.document.write(h); w.document.close(); });
+}
+
+// ---------------------------------------------------------------- jobs
+let jobsCache = [];
+async function jobs() {
+  jobsCache = await api("/jobs");
+  $("#view").innerHTML = `
+  <div class="card"><h2>Find jobs</h2><div class="row"><input class="grow" id="q" placeholder="Title, skill or company"><input id="loc" placeholder="Location" style="width:160px">
+    <label class="row" style="margin:0"><input type="checkbox" id="rem" style="width:auto">Remote only</label><button id="go">Search</button><button class="sec" id="imp">Paste a job…</button></div>
+    <div id="sres" class="mute"></div></div><div id="jlist"></div>`;
+  const list = () => $("#jlist").innerHTML = jobsCache.map(j => `<div class="card job"><div class="score ${scoreCls(j.score)}">${j.score == null ? "–" : Math.round(j.score)}</div>
+    <div class="meta"><h3>${esc(j.title)}</h3><div class="mute">${esc(j.company)} · ${esc(j.location)} · ${esc(j.work_mode)}${j.salary_min ? ` · $${(j.salary_min / 1000)}k–${(j.salary_max / 1000)}k` : ""} · via ${esc([j.source, ...j.seen_in].join(", "))}</div>
+    <div>${j.required_skills.map(s => `<span class="tag">${esc(s)}</span>`).join("")}</div></div>
+    <div class="row"><button class="sec" data-open="${j.id}">Details</button><button data-prep="${j.id}">Prepare application</button></div></div>`).join("") || '<div class="card mute">No jobs yet. Run a search.</div>';
+  list();
+  $("#jlist").onclick = act(async e => {
+    const open = e.target.dataset.open, prep = e.target.dataset.prep;
+    if (open) return jobDetail(+open);
+    if (prep) { const a = await api(`/jobs/${prep}/prepare`, {method: "POST"}); toast("Prepared - review it under Applications"); setTab("applications"); }
+  });
+  $("#go").onclick = act(async () => {
+    const r = await api("/jobs/search", {method: "POST", body: {query: $("#q").value, location: $("#loc").value, remote: $("#rem").checked ? true : null}});
+    $("#sres").textContent = `${r.new.length} new, ${r.duplicates_skipped} duplicates skipped` + (r.source_errors.length ? ` · source errors: ${r.source_errors.join("; ")}` : "");
+    jobsCache = await api("/jobs"); list();
+  });
+  $("#imp").onclick = act(async () => {
+    const title = prompt("Job title"); if (!title) return; const company = prompt("Company"); const description = prompt("Paste the job description");
+    if (!company || !description) return; await api("/jobs/import", {method: "POST", body: {title, company, description}}); jobs();
+  });
+}
+async function jobDetail(id) {
+  const j = await api(`/jobs/${id}`), m = j.match;
+  const box = document.createElement("div"); box.className = "card";
+  box.innerHTML = `<h2>${esc(j.title)} - ${esc(j.company)}</h2>${m ? `<p>${esc(m.explanation)}</p>
+    <div>${m.matched_required.map(s => `<span class="tag ok">✓ ${esc(s)}</span>`).join("")}${m.missing_required.map(s => `<span class="tag miss">✗ ${esc(s)}</span>`).join("")}</div>
+    ${m.flags.map(f => `<div class="warn">⚠ ${esc(f)}</div>`).join("")}
+    <div class="mute">Breakdown: ${Object.entries(m.breakdown).map(([k, v]) => `${k} ${v == null ? "n/a" : Math.round(v * 100) + "%"}`).join(" · ")}</div>` : '<p class="mute">Create a profile to see your match.</p>'}
+    <details><summary>Job description</summary><pre>${esc(j.description)}</pre></details>
+    <div class="row" style="margin-top:10px"><button class="sec" id="rs">Tailor resume</button><button class="sec" id="iv">Interview prep</button><button class="sec" id="bm">${j.bookmarked ? "Unbookmark" : "Bookmark"}</button></div><div id="extra"></div>`;
+  $("#view").prepend(box); box.scrollIntoView();
+  $("#rs", box).onclick = act(async () => showResume(await api(`/jobs/${id}/resume`, {method: "POST"})));
+  $("#bm", box).onclick = act(async () => { await api(`/jobs/${id}/bookmark`, {method: "POST"}); toast("Updated"); });
+  $("#iv", box).onclick = act(async () => {
+    const p = await api(`/jobs/${id}/interview-prep`, {method: "POST"});
+    $("#extra", box).innerHTML = Object.entries(p.questions).map(([c, qs]) => `<h3>${esc(c)}</h3>${qs.map(q => `<div>• ${esc(q)}</div>`).join("")}`).join("")
+      + `<h3>From your resume</h3>${p.resume_based_questions.map(q => `<div>• ${esc(q)}</div>`).join("")}<h3>Study plan</h3>${p.study_plan.map(s => `<div>Day ${s.day}: <b>${esc(s.focus)}</b> - ${esc(s.task)}</div>`).join("")}
+      <h3>STAR method</h3>${Object.entries(p.star_template).map(([k, v]) => `<div><b>${k}</b>: ${esc(v)}</div>`).join("")}<p class="mute">${esc(p.company_research)}</p>`;
+  });
+}
+
+// ---------------------------------------------------------------- applications
+async function applications() {
+  const apps = await api("/applications");
+  $("#view").innerHTML = `<div class="row" style="margin-bottom:12px"><h2 style="margin:0" class="grow">Applications</h2><a href="#" id="csv">Export CSV</a></div>` +
+    (apps.map(a => `<div class="card" id="app${a.id}"><div class="row"><h3 class="grow">${esc(a.job.title)} · ${esc(a.job.company)}</h3>${pill(a.status)}</div>
+      ${a.missing_info.length ? `<div class="warn">The agent needs your input - it won't guess these:</div>${a.missing_info.map(m => `<label>${esc(m.question)} <span class="mute">(${esc(m.reason)})</span></label><input data-miss="${esc(m.key)}">`).join("")}<div class="row" style="margin-top:8px"><button data-save="${a.id}">Save answers</button></div>` : ""}
+      <details><summary>Cover letter & answers</summary><label>Cover letter</label><textarea data-cl="${a.id}" style="min-height:180px">${esc(a.cover_letter)}</textarea><button class="sec" data-sacl="${a.id}">Save letter</button>
+        ${Object.values(a.answers).map(x => `<div style="margin-top:8px"><b>${esc(x.question)}</b> ${x.needs_review ? '<span class="tag miss">review</span>' : ""}<span class="tag">${esc(x.source)}</span><div>${esc(x.answer)}</div></div>`).join("")}</details>
+      <details><summary>Timeline</summary><ul class="timeline">${a.timeline.map(t => `<li>${esc(t.at)} - ${esc(t.event)}</li>`).join("")}</ul></details>
+      <div class="row" style="margin-top:10px">
+        ${a.status === "awaiting_approval" ? `<button data-approve="${a.id}">Approve</button>` : ""}
+        ${["approved", "failed"].includes(a.status) ? `<button data-submit="${a.id}">Submit</button>` : ""}
+        ${["needs_verification", "needs_manual", "approved"].includes(a.status) ? `<button class="sec" data-confirm="${a.id}">I submitted it</button>` : ""}
+        ${["submitted", "interview", "offer", "rejected", "withdrawn"].includes(a.status) ? ["interview", "offer", "rejected", "withdrawn"].map(s => `<button class="sec" data-status="${a.id}:${s}">${s}</button>`).join("") : ""}
+        ${!["submitted", "interview", "offer", "rejected", "withdrawn", "cancelled"].includes(a.status) ? `<button class="bad" data-cancel="${a.id}">Cancel</button>` : ""}
+        ${a.job.url ? `<a href="${esc(a.job.url)}" target="_blank" rel="noopener noreferrer">Job posting ↗</a>` : ""}</div>
+      <div class="row" style="margin-top:8px"><input class="grow" data-notes="${a.id}" placeholder="Notes" value="${esc(a.notes)}"><input type="date" data-fu="${a.id}" value="${esc(a.follow_up_date)}"><button class="sec" data-sn="${a.id}">Save</button></div></div>`).join("") || '<div class="card mute">No applications yet. Prepare one from the Jobs tab.</div>');
+  $("#csv").onclick = act(async e => { e.preventDefault(); const t = await api("/applications/export"); const w = window.open(); w.document.write("<pre>" + esc(t) + "</pre>"); });
+  $("#view").onclick = act(async e => {
+    const d = e.target.dataset, post = (p, b) => api(p, {method: "POST", body: b});
+    if (d.approve) await post(`/applications/${d.approve}/approve`);
+    else if (d.submit) { const r = await post(`/applications/${d.submit}/submit`); toast(r.status === "submitted" ? "Submitted ✔" : r.status === "needs_verification" ? "Package ready - finish on the employer site, then click 'I submitted it'" : r.status.replace(/_/g, " ")); }
+    else if (d.confirm) { const ref = prompt("Paste the confirmation number/email text (optional)") ?? null; if (ref === null) return; await post(`/applications/${d.confirm}/confirm`, {reference: ref}); }
+    else if (d.cancel) await post(`/applications/${d.cancel}/cancel`);
+    else if (d.status) { const [id, s] = d.status.split(":"); await api(`/applications/${id}/status`, {method: "PUT", body: {status: s}}); }
+    else if (d.save) { const answers = {}; document.querySelectorAll(`#app${d.save} [data-miss]`).forEach(i => i.value && (answers[i.dataset.miss] = i.value)); await api(`/applications/${d.save}/answers`, {method: "PUT", body: {answers}}); }
+    else if (d.sacl) await api(`/applications/${d.sacl}/cover-letter`, {method: "PUT", body: {text: $(`[data-cl="${d.sacl}"]`).value}});
+    else if (d.sn) await api(`/applications/${d.sn}/notes`, {method: "PATCH", body: {notes: $(`[data-notes="${d.sn}"]`).value, follow_up_date: $(`[data-fu="${d.sn}"]`).value}});
+    else return;
+    applications();
+  });
+}
+
+// ---------------------------------------------------------------- activity
+async function activity() {
+  const rows = await api("/audit?limit=100");
+  $("#view").innerHTML = `<div class="card"><h2>Activity log</h2><p class="mute">Every consequential action by you or an agent.</p>${rows.map(r => `<div class="mute"><b>${esc(r.actor)}</b> · ${esc(r.action)} · ${esc(new Date(r.at).toLocaleString())} <code>${esc(JSON.stringify(r.detail))}</code></div>`).join("")}</div>`;
+}
+
+// ---------------------------------------------------------------- shell
+const views = {dashboard, profile, jobs, applications, activity};
+function setTab(t) { tab = t; render(); }
+async function render() {
+  document.querySelectorAll("nav a").forEach(a => a.classList.toggle("on", a.dataset.tab === tab));
+  try { await views[tab](); } catch (e) { toast(e.message); }
+}
+async function boot() {
+  if (!token) return authView();
+  try { me = await api("/me"); } catch { return authView(); }
+  $("#nav").hidden = $("#who").hidden = false; $("#whoText").textContent = me.email;
+  render();
+}
+$("#nav").onclick = e => e.target.dataset.tab && setTab(e.target.dataset.tab);
+$("#logout").onclick = signOut;
+boot();

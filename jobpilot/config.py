@@ -1,0 +1,57 @@
+"""Runtime configuration, read from environment variables (see .env.example)."""
+from __future__ import annotations
+
+import os
+import secrets
+from dataclasses import dataclass, field
+
+# Subscription plans -> monthly limits (README sections 4-5). Initial values for testing; tune from real AI cost data.
+# No plan is unlimited. Billing/payment integration is not implemented yet (see docs/ARCHITECTURE.md).
+PLANS: dict[str, dict[str, int]] = {
+    "free": {"applications_prepared": 5, "llm_calls": 100},
+    "starter": {"applications_prepared": 40, "llm_calls": 1000},
+    "accelerator": {"applications_prepared": 120, "llm_calls": 3500},
+    "max": {"applications_prepared": 400, "llm_calls": 10000},
+}
+
+
+def _load_dotenv(path: str = ".env") -> None:
+    if not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.split("#", 1)[0].strip()
+            if "=" in line:
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip())
+
+
+@dataclass
+class Settings:
+    app_env: str = "development"
+    database_url: str = "sqlite:///./jobpilot.db"
+    secret_key: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    llm_provider: str = "auto"
+    anthropic_api_key: str = ""
+    anthropic_model: str = "claude-sonnet-5-5"
+    job_sources: tuple[str, ...] = ("sample",)
+    token_ttl_seconds: int = 60 * 60 * 12
+    high_match_threshold: int = 75
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        _load_dotenv()
+        e = os.environ.get
+        s = cls(
+            app_env=e("APP_ENV", "development"),
+            database_url=e("DATABASE_URL", "sqlite:///./jobpilot.db"),
+            llm_provider=e("LLM_PROVIDER", "auto"),
+            anthropic_api_key=e("ANTHROPIC_API_KEY", ""),
+            anthropic_model=e("ANTHROPIC_MODEL", "claude-sonnet-5-5"),
+            job_sources=tuple(x.strip() for x in e("JOB_SOURCES", "sample").split(",") if x.strip()),
+        )
+        if e("SECRET_KEY"):
+            s.secret_key = e("SECRET_KEY")  # type: ignore[assignment]
+        elif s.app_env == "production":
+            raise RuntimeError("SECRET_KEY must be set in production")
+        return s

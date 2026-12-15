@@ -1,0 +1,449 @@
+from __future__ import annotations
+
+from datetime import datetime
+
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse, PlainTextResponse
+from sqlalchemy import delete, select
+
+from .. import models as M
+from ..agents import application as app_agent
+from ..agents import analysis, discovery, interview, orchestrator, resume as resume_agent, tracker
+from ..agents.base import AgentContext, AgentError
+from ..agents.profile import parse_resume_text
+from ..services import ledger
+from ..services.security import hash_password, make_token, verify_password
+from ..services.skills import canonical
+from . import schemas as S
+from .deps import current_user, get_ctx, get_db
+
+router = APIRouter(prefix="/api")
+
+
+def _http(exc: AgentError) -> HTTPException:
+    code = 404 if "not found" in str(exc).lower() else 409 if isinstance(exc, app_agent.DuplicateApplication) else 400
+    return HTTPException(code, str(exc))
+
+
+def _owned(ctx: AgentContext, model, id_: int):
+    obj = ctx.db.get(model, id_)
+    if obj is None or obj.user_id != ctx.user.id:
+        raise HTTPException(404, f"{model.__name__} not found")
+    return obj
+
+
+def job_out(job: M.Job, match: M.Match | None = None, full: bool = False) -> dict:
+    d = {"id": job.id, "title": job.title, "company": job.company, "location": job.location, "work_mode": job.work_mode,
+         "salary_min": job.salary_min, "salary_max": job.salary_max, "url": job.url, "source": job.source, "seen_in": job.seen_in,
+         "required_skills": job.required_skills, "preferred_skills": job.preferred_skills, "min_years": job.min_years,
+         "bookmarked": job.bookmarked, "status": job.status,
+         "score": match.score if match else None, "match": match.detail if match and full else None}
+    if full:
+        d["description"] = job.description
+    return d
+
+
+def app_out(a: M.Application, job: M.Job | None = None) -> dict:
+    return {"id": a.id, "job_id": a.job_id, "status": a.status, "resume_version_id": a.resume_version_id,
+            "cover_letter": a.cover_letter, "answers": a.answers, "missing_info": a.missing_info,
+            "confirmation_ref": a.confirmation_ref, "notes": a.notes, "follow_up_date": a.follow_up_date,
+            "timeline": a.timeline, "job": {"title": job.title, "company": job.company, "url": job.url} if job else None,
+            "updated_at": a.updated_at}
+
+
+def resume_out(r: M.ResumeVersion, full: bool = False) -> dict:
+    d = {"id": r.id, "job_id": r.job_id, "label": r.label, "approved": r.approved, "report": r.report, "created_at": r.created_at}
+    if full:
+        d.update(content=r.content, text=r.text)
+    return d
+
+
+# ------------------------------------------------------------------ auth / account
+@router.get("/health")
+def health(request: Request):
+    return {"status": "ok", "llm": request.app.state.llm.name, "sources": [s.name for s in request.app.state.sources]}
+
+
+@router.post("/auth/register", status_code=201)
+def register(body: S.Credentials, request: Request, db=Depends(get_db)):
+    email = body.email.lower().strip()
+    if db.scalar(select(M.User).where(M.User.email == email)):
+        raise HTTPException(409, "That email is already registered.")
+    u = M.User(email=email, password_hash=hash_password(body.password))
+    db.add(u)
+    db.flush()
+    ledger.audit(db, u.id, "registered", actor="user")
+    s = request.app.state.settings
+    return {"token": make_token(u.id, s.secret_key, s.token_ttl_seconds), "email": u.email}
+
+
+@router.post("/auth/login")
+def login(body: S.Credentials, request: Request, db=Depends(get_db)):
+    u = db.scalar(select(M.User).where(M.User.email == body.email.lower().strip()))
+    if not u or not verify_password(body.password, u.password_hash):
+        raise HTTPException(401, "Invalid email or password.")
+    s = request.app.state.settings
+    return {"token": make_token(u.id, s.secret_key, s.token_ttl_seconds), "email": u.email}
+
+
+@router.get("/me")
+def me(ctx: AgentContext = Depends(get_ctx)):
+    return {"email": ctx.user.email, "plan": ctx.user.plan, "usage": ledger.usage_summary(ctx.db, ctx.user)}
+
+
+@router.delete("/account", status_code=204)
+def delete_account(ctx: AgentContext = Depends(get_ctx)):
+    """Erase everything we hold about the user (README: users can delete their information)."""
+    uid = ctx.user.id
+    for model in (M.Notification, M.UsageRecord, M.Application, M.ResumeVersion, M.Match, M.Job, M.WorkflowRun, M.Profile, M.AuditLog):
+        ctx.db.execute(delete(model).where(model.user_id == uid))
+    ctx.db.delete(ctx.user)
+
+
+@router.get("/audit")
+def audit_log(limit: int = 100, ctx: AgentContext = Depends(get_ctx)):
+    rows = ctx.db.scalars(select(M.AuditLog).where(M.AuditLog.user_id == ctx.user.id).order_by(M.AuditLog.id.desc()).limit(min(limit, 500))).all()
+    return [{"at": r.created_at, "actor": r.actor, "action": r.action, "detail": r.detail} for r in rows]
+
+
+@router.get("/notifications")
+def notifications(ctx: AgentContext = Depends(get_ctx)):
+    rows = ctx.db.scalars(select(M.Notification).where(M.Notification.user_id == ctx.user.id).order_by(M.Notification.id.desc()).limit(50)).all()
+    due = [{"kind": "follow_up", "message": f"Follow up on application #{a.id}"} for a in tracker.due_followups(ctx)]
+    return {"items": [{"id": n.id, "kind": n.kind, "message": n.message, "read": n.read, "at": n.created_at} for n in rows], "due_followups": due}
+
+
+# ------------------------------------------------------------------ profile
+_PROFILE_FIELDS = [c.name for c in M.Profile.__table__.columns if c.name not in ("id", "user_id", "updated_at")]
+
+
+@router.get("/profile")
+def get_profile(ctx: AgentContext = Depends(get_ctx)):
+    p = ctx.db.scalar(select(M.Profile).where(M.Profile.user_id == ctx.user.id))
+    return {f: getattr(p, f) for f in _PROFILE_FIELDS} if p else None
+
+
+@router.put("/profile")
+def put_profile(body: S.ProfileIn, ctx: AgentContext = Depends(get_ctx)):
+    p = ctx.db.scalar(select(M.Profile).where(M.Profile.user_id == ctx.user.id))
+    if p is None:
+        p = M.Profile(user_id=ctx.user.id)
+        ctx.db.add(p)
+    for k, v in body.model_dump(exclude_unset=True).items():
+        if k == "skills" and v is not None:
+            v = list(dict.fromkeys(canonical(s) for s in v if s.strip()))
+        setattr(p, k, v)
+    ledger.audit(ctx.db, ctx.user.id, "profile_updated", fields=list(body.model_dump(exclude_unset=True)))
+    ctx.db.flush()
+    return {f: getattr(p, f) for f in _PROFILE_FIELDS}
+
+
+@router.post("/profile/parse-resume")
+def parse_resume(body: S.ResumeText, ctx: AgentContext = Depends(get_ctx)):
+    """Returns a DRAFT profile for the user to review - nothing is saved until they PUT /profile."""
+    return parse_resume_text(body.text)
+
+
+@router.post("/profile/parse-resume-file")
+async def parse_resume_file(file: UploadFile = File(...), ctx: AgentContext = Depends(get_ctx)):
+    name = (file.filename or "").lower()
+    if not name.endswith((".txt", ".md")):
+        raise HTTPException(415, "Only .txt and .md resumes are supported right now. Paste the text of PDF/Word resumes instead.")
+    raw = await file.read()
+    if len(raw) > 1_000_000:
+        raise HTTPException(413, "File too large")
+    return parse_resume_text(raw.decode("utf-8", errors="replace"))
+
+
+# ------------------------------------------------------------------ jobs
+@router.post("/jobs/search")
+def search_jobs(body: S.SearchIn, ctx: AgentContext = Depends(get_ctx)):
+    try:
+        ctx.profile()
+    except AgentError as e:
+        raise _http(e)
+    res = discovery.discover(ctx, body.query, body.location, body.remote, body.sources)
+    out = [job_out(j, analysis.analyze_job(ctx, j)) for j in res["new"]]
+    out.sort(key=lambda j: -(j["score"] or 0))
+    ctx.db.add(M.AuditLog(user_id=ctx.user.id, actor="user", action="search", detail=body.model_dump()))
+    return {"new": out, "duplicates_skipped": res["duplicates"], "source_errors": res["errors"]}
+
+
+@router.post("/jobs/import", status_code=201)
+def import_job(body: S.ImportJob, ctx: AgentContext = Depends(get_ctx)):
+    job = discovery.import_job(ctx, body.title, body.company, body.description, body.location, body.url)
+    m = analysis.latest_match(ctx, job.id)
+    if m is None:
+        try:
+            m = analysis.analyze_job(ctx, job)
+        except AgentError:
+            m = None
+    return job_out(job, m, full=True)
+
+
+@router.get("/jobs")
+def list_jobs(min_score: float = 0, bookmarked: bool | None = None, q: str = "", ctx: AgentContext = Depends(get_ctx)):
+    jobs = ctx.db.scalars(select(M.Job).where(M.Job.user_id == ctx.user.id)).all()
+    out = []
+    for j in jobs:
+        if bookmarked is not None and j.bookmarked != bookmarked:
+            continue
+        if q and q.lower() not in f"{j.title} {j.company}".lower():
+            continue
+        m = analysis.latest_match(ctx, j.id)
+        if (m.score if m else 0) >= min_score:
+            out.append(job_out(j, m))
+    return sorted(out, key=lambda j: -(j["score"] or 0))
+
+
+@router.get("/jobs/{job_id}")
+def get_job(job_id: int, ctx: AgentContext = Depends(get_ctx)):
+    j = _owned(ctx, M.Job, job_id)
+    return job_out(j, analysis.latest_match(ctx, j.id), full=True)
+
+
+@router.post("/jobs/{job_id}/rescore")
+def rescore(job_id: int, ctx: AgentContext = Depends(get_ctx)):
+    j = _owned(ctx, M.Job, job_id)
+    try:
+        return job_out(j, analysis.analyze_job(ctx, j), full=True)
+    except AgentError as e:
+        raise _http(e)
+
+
+@router.post("/jobs/{job_id}/bookmark")
+def bookmark(job_id: int, ctx: AgentContext = Depends(get_ctx)):
+    j = _owned(ctx, M.Job, job_id)
+    j.bookmarked = not j.bookmarked
+    return {"bookmarked": j.bookmarked}
+
+
+@router.post("/jobs/{job_id}/interview-prep")
+def interview_prep(job_id: int, ctx: AgentContext = Depends(get_ctx)):
+    j = _owned(ctx, M.Job, job_id)
+    try:
+        return interview.prepare(ctx, j)
+    except (AgentError, ledger.LimitExceeded) as e:
+        raise HTTPException(400 if isinstance(e, AgentError) else 402, str(e))
+
+
+# ------------------------------------------------------------------ resumes
+@router.post("/jobs/{job_id}/resume", status_code=201)
+def tailor_resume(job_id: int, ctx: AgentContext = Depends(get_ctx)):
+    j = _owned(ctx, M.Job, job_id)
+    try:
+        return resume_out(resume_agent.tailor(ctx, j), True)
+    except AgentError as e:
+        raise _http(e)
+    except ledger.LimitExceeded as e:
+        raise HTTPException(402, str(e))
+
+
+@router.post("/resumes/base", status_code=201)
+def base_resume(ctx: AgentContext = Depends(get_ctx)):
+    try:
+        return resume_out(resume_agent.tailor(ctx, None), True)
+    except AgentError as e:
+        raise _http(e)
+
+
+@router.get("/resumes")
+def list_resumes(ctx: AgentContext = Depends(get_ctx)):
+    rows = ctx.db.scalars(select(M.ResumeVersion).where(M.ResumeVersion.user_id == ctx.user.id).order_by(M.ResumeVersion.id.desc())).all()
+    return [resume_out(r) for r in rows]
+
+
+@router.get("/resumes/{rid}")
+def get_resume(rid: int, ctx: AgentContext = Depends(get_ctx)):
+    return resume_out(_owned(ctx, M.ResumeVersion, rid), True)
+
+
+@router.post("/resumes/{rid}/approve")
+def approve_resume(rid: int, ctx: AgentContext = Depends(get_ctx)):
+    r = _owned(ctx, M.ResumeVersion, rid)
+    r.approved = True
+    ledger.audit(ctx.db, ctx.user.id, "resume_approved", resume_id=rid)
+    return resume_out(r)
+
+
+@router.get("/resumes/{a}/compare/{b}", response_class=PlainTextResponse)
+def compare_resumes(a: int, b: int, ctx: AgentContext = Depends(get_ctx)):
+    return resume_agent.diff_versions(_owned(ctx, M.ResumeVersion, a), _owned(ctx, M.ResumeVersion, b)) or "(identical)"
+
+
+@router.get("/resumes/{rid}/export")
+def export_resume(rid: int, format: str = "md", ctx: AgentContext = Depends(get_ctx)):
+    r = _owned(ctx, M.ResumeVersion, rid)
+    if format in ("md", "txt"):
+        return PlainTextResponse(r.text, headers={"Content-Disposition": f'attachment; filename="resume-{rid}.{format}"'})
+    if format == "html":  # print-friendly: use the browser's "Save as PDF"
+        import html
+        body = html.escape(r.text).replace("\n", "<br>")
+        return HTMLResponse(f"<html><head><meta charset=utf-8><style>body{{font:14px/1.5 Georgia,serif;max-width:760px;margin:2em auto}}</style></head><body>{body}</body></html>")
+    raise HTTPException(400, "format must be md, txt or html (PDF/DOCX export is planned)")
+
+
+# ------------------------------------------------------------------ applications
+@router.post("/jobs/{job_id}/prepare", status_code=201)
+def prepare_application(job_id: int, ctx: AgentContext = Depends(get_ctx)):
+    j = _owned(ctx, M.Job, job_id)
+    try:
+        return app_out(app_agent.prepare(ctx, j), j)
+    except AgentError as e:
+        raise _http(e)
+    except ledger.LimitExceeded as e:
+        raise HTTPException(402, str(e))
+
+
+@router.get("/applications")
+def list_applications(status: str | None = None, ctx: AgentContext = Depends(get_ctx)):
+    q = select(M.Application).where(M.Application.user_id == ctx.user.id).order_by(M.Application.id.desc())
+    if status:
+        q = q.where(M.Application.status == status)
+    return [app_out(a, ctx.db.get(M.Job, a.job_id)) for a in ctx.db.scalars(q).all()]
+
+
+@router.get("/applications/export", response_class=PlainTextResponse)
+def export_applications(ctx: AgentContext = Depends(get_ctx)):
+    import csv, io
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["id", "company", "title", "status", "confirmation", "follow_up", "notes"])
+    for a in ctx.db.scalars(select(M.Application).where(M.Application.user_id == ctx.user.id)).all():
+        j = ctx.db.get(M.Job, a.job_id)
+        w.writerow([a.id, j.company, j.title, a.status, a.confirmation_ref, a.follow_up_date, a.notes])
+    return PlainTextResponse(buf.getvalue(), media_type="text/csv")
+
+
+def _app(ctx, app_id) -> M.Application:
+    try:
+        return app_agent.get_app(ctx, app_id)
+    except AgentError as e:
+        raise _http(e)
+
+
+def _guard(fn, *a, **kw):
+    try:
+        return fn(*a, **kw)
+    except AgentError as e:
+        raise _http(e)
+
+
+@router.get("/applications/{app_id}")
+def get_application(app_id: int, ctx: AgentContext = Depends(get_ctx)):
+    a = _app(ctx, app_id)
+    return app_out(a, ctx.db.get(M.Job, a.job_id))
+
+
+@router.put("/applications/{app_id}/answers")
+def put_answers(app_id: int, body: S.AnswersIn, ctx: AgentContext = Depends(get_ctx)):
+    return app_out(_guard(app_agent.provide_answers, ctx, _app(ctx, app_id), body.answers, body.remember))
+
+
+@router.put("/applications/{app_id}/cover-letter")
+def put_cover_letter(app_id: int, body: S.CoverLetterIn, ctx: AgentContext = Depends(get_ctx)):
+    return app_out(_guard(app_agent.edit_cover_letter, ctx, _app(ctx, app_id), body.text))
+
+
+@router.post("/applications/{app_id}/approve")
+def approve_application(app_id: int, ctx: AgentContext = Depends(get_ctx)):
+    return app_out(_guard(app_agent.approve, ctx, _app(ctx, app_id)))
+
+
+@router.post("/applications/{app_id}/submit")
+def submit_application(app_id: int, request: Request, connector: str = "manual", ctx: AgentContext = Depends(get_ctx)):
+    conn = request.app.state.connectors.get(connector)
+    if conn is None:
+        raise HTTPException(400, f"Unknown connector '{connector}'. Available: {', '.join(request.app.state.connectors)}")
+    a = _guard(app_agent.submit, ctx, _app(ctx, app_id), conn)
+    return app_out(a)
+
+
+@router.post("/applications/{app_id}/confirm")
+def confirm_application(app_id: int, body: S.ConfirmIn, ctx: AgentContext = Depends(get_ctx)):
+    return app_out(_guard(app_agent.confirm_submitted, ctx, _app(ctx, app_id), body.reference))
+
+
+@router.post("/applications/{app_id}/cancel")
+def cancel_application(app_id: int, ctx: AgentContext = Depends(get_ctx)):
+    return app_out(_guard(app_agent.cancel, ctx, _app(ctx, app_id)))
+
+
+@router.put("/applications/{app_id}/status")
+def set_status(app_id: int, body: S.StatusIn, ctx: AgentContext = Depends(get_ctx)):
+    return app_out(_guard(tracker.update_status, ctx, _app(ctx, app_id), body.status))
+
+
+@router.patch("/applications/{app_id}/notes")
+def set_notes(app_id: int, body: S.NotesIn, ctx: AgentContext = Depends(get_ctx)):
+    a = _app(ctx, app_id)
+    try:
+        tracker.set_notes(a, body.notes, body.follow_up_date)
+    except ValueError:
+        raise HTTPException(400, "follow_up_date must be YYYY-MM-DD")
+    return app_out(a)
+
+
+@router.get("/analytics")
+def get_analytics(ctx: AgentContext = Depends(get_ctx)):
+    return tracker.analytics(ctx)
+
+
+# ------------------------------------------------------------------ workflows (background agents)
+def _run_in_background(app, user_id: int, run_id: int) -> None:
+    db = app.state.session_factory()
+    try:
+        user = db.get(M.User, user_id)
+        s = app.state
+        orchestrator.run_workflow(AgentContext(db, user, s.llm, s.settings, s.sources), run_id)
+    finally:
+        db.close()
+
+
+def _run_out(r: M.WorkflowRun) -> dict:
+    return {"id": r.id, "status": r.status, "params": r.params, "steps": r.steps, "state": r.state, "error": r.error, "updated_at": r.updated_at}
+
+
+@router.post("/workflows", status_code=202)
+def start_workflow(body: S.WorkflowIn, request: Request, bg: BackgroundTasks, ctx: AgentContext = Depends(get_ctx)):
+    try:
+        ctx.profile()
+    except AgentError as e:
+        raise _http(e)
+    run = orchestrator.create_run(ctx, body.model_dump())
+    ctx.db.commit()  # the background task opens its own session
+    bg.add_task(_run_in_background, request.app, ctx.user.id, run.id)
+    return _run_out(run)
+
+
+@router.get("/workflows")
+def list_workflows(ctx: AgentContext = Depends(get_ctx)):
+    return [_run_out(r) for r in ctx.db.scalars(select(M.WorkflowRun).where(M.WorkflowRun.user_id == ctx.user.id).order_by(M.WorkflowRun.id.desc()).limit(20)).all()]
+
+
+@router.get("/workflows/{rid}")
+def get_workflow(rid: int, ctx: AgentContext = Depends(get_ctx)):
+    return _run_out(_owned(ctx, M.WorkflowRun, rid))
+
+
+@router.post("/workflows/{rid}/cancel")
+def cancel_workflow(rid: int, ctx: AgentContext = Depends(get_ctx)):
+    r = _owned(ctx, M.WorkflowRun, rid)
+    if r.status in ("completed", "cancelled"):
+        raise HTTPException(409, f"Run already {r.status}")
+    r.cancel_requested = True
+    if r.status in ("queued", "failed"):
+        r.status = "cancelled"
+    return _run_out(r)
+
+
+@router.post("/workflows/{rid}/resume", status_code=202)
+def resume_workflow(rid: int, request: Request, bg: BackgroundTasks, ctx: AgentContext = Depends(get_ctx)):
+    r = _owned(ctx, M.WorkflowRun, rid)
+    if r.status not in ("failed", "queued", "cancelled"):
+        raise HTTPException(409, f"Run is {r.status}")
+    r.status = "queued"
+    r.cancel_requested = False
+    ctx.db.commit()
+    bg.add_task(_run_in_background, request.app, ctx.user.id, r.id)
+    return _run_out(r)
