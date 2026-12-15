@@ -25,7 +25,35 @@ VOCAB: dict[str, list[str]] = {
     "A/B Testing": ["a/b testing", "ab testing"], "Data Analysis": ["data analysis", "data analytics"],
     "Agile": ["agile", "scrum"], "Jira": ["jira"], "Stakeholder Management": ["stakeholder management"],
     "Business Analysis": ["business analysis", "requirements gathering"], "System Design": ["system design"],
-    "Testing": ["unit testing", "pytest", "test automation"], "Selenium": ["selenium"], "Playwright": ["playwright"],
+    # --- more engineering
+    "Swift": ["swift"], "iOS": ["ios"], "Android": ["android"], "Flutter": ["flutter"], "React Native": ["react native"],
+    "Ruby": ["ruby"], "Rails": ["rails", "ruby on rails"], "PHP": ["php"], "Laravel": ["laravel"], ".NET": [".net", "dotnet", "asp.net"],
+    "Elasticsearch": ["elasticsearch", "opensearch"], "Prometheus": ["prometheus"], "Grafana": ["grafana"], "Ansible": ["ansible"],
+    "Jenkins": ["jenkins"], "GitHub Actions": ["github actions"], "API Testing": ["api testing", "postman"], "Cypress": ["cypress"],
+    "Observability": ["observability", "monitoring and alerting"], "SRE": ["sre", "site reliability"],
+    # --- AI / ML depth
+    "MLOps": ["mlops", "mlflow", "kubeflow"], "Hugging Face": ["hugging face", "huggingface"], "Computer Vision": ["computer vision"],
+    "Vector Databases": ["vector database", "vector databases", "pinecone", "pgvector", "faiss", "weaviate"], "AI Agents": ["ai agents", "agentic"],
+    "Fine-tuning": ["fine-tuning", "fine tuning", "finetuning"], "OpenAI API": ["openai api", "openai"], "Claude API": ["claude api", "anthropic api"],
+    # --- security
+    "Cybersecurity": ["cybersecurity", "information security", "infosec"], "SIEM": ["siem", "splunk"], "Incident Response": ["incident response"],
+    "Network Security": ["network security", "firewalls"], "Penetration Testing": ["penetration testing", "pentesting", "pen testing"],
+    "IAM": ["iam", "identity and access management"], "Compliance": ["compliance", "soc 2", "iso 27001", "gdpr"], "Risk Management": ["risk management", "risk assessment"],
+    # --- product / design
+    "Product Management": ["product management", "product manager"], "Roadmapping": ["roadmapping", "product roadmap"],
+    "Figma": ["figma"], "UX Research": ["ux research", "user research"], "Wireframing": ["wireframing", "wireframes", "prototyping"],
+    "User Stories": ["user stories"], "OKRs": ["okrs"],
+    # --- marketing / sales / ops
+    "SEO": ["seo", "search engine optimization"], "Content Marketing": ["content marketing", "content strategy"],
+    "Google Analytics": ["google analytics", "ga4"], "HubSpot": ["hubspot"], "Salesforce": ["salesforce"], "CRM": ["crm"],
+    "Email Marketing": ["email marketing", "email campaigns"], "Paid Media": ["google ads", "paid media", "ppc", "paid search"],
+    "Project Management": ["project management", "pmp"], "Six Sigma": ["six sigma", "lean six sigma"], "Supply Chain": ["supply chain", "logistics"],
+    "Financial Modeling": ["financial modeling", "financial modelling"], "Accounting": ["accounting", "gaap"], "SAP": ["sap"], "QuickBooks": ["quickbooks"],
+    # --- people skills that hiring managers screen for
+    "Team Leadership": ["team leadership", "people management", "managing a team", "mentoring"], "Public Speaking": ["public speaking", "presentations"],
+    # --- healthcare
+    "HIPAA": ["hipaa"], "EHR": ["ehr", "electronic health records", "epic systems"], "Patient Care": ["patient care", "clinical care"],
+    "Test Automation": ["test automation", "unit testing", "pytest", "jest"], "Selenium": ["selenium"], "Playwright": ["playwright"],
 }
 
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = []

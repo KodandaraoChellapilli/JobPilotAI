@@ -37,6 +37,7 @@ class Settings:
     job_sources: tuple[str, ...] = ("sample",)
     token_ttl_seconds: int = 60 * 60 * 12
     high_match_threshold: int = 75
+    saved_search_interval_minutes: int = 0   # 0 = scheduler off
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -49,6 +50,7 @@ class Settings:
             anthropic_api_key=e("ANTHROPIC_API_KEY", ""),
             anthropic_model=e("ANTHROPIC_MODEL", "claude-sonnet-5-5"),
             job_sources=tuple(x.strip() for x in e("JOB_SOURCES", "sample").split(",") if x.strip()),
+            saved_search_interval_minutes=int(e("SAVED_SEARCH_INTERVAL_MINUTES", "0") or 0),
         )
         if e("SECRET_KEY"):
             s.secret_key = e("SECRET_KEY")  # type: ignore[assignment]

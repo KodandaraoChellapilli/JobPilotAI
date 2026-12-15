@@ -17,6 +17,9 @@ TASK_PROMPTS = {
     "cover_letter": "Write a concise, professional cover letter (max 250 words) for this job.",
     "short_message": "Write a 2-sentence application message to a recruiter.",
     "why_company": "Draft a short answer to 'Why do you want to work here?'. Mark anything company-specific you do not know as a placeholder.",
+    "follow_up_email": "Write a short, polite follow-up email (with a Subject line) for a job application submitted a while ago.",
+    "thank_you_email": "Write a short thank-you email (with a Subject line) after an interview. Leave a [placeholder] for any specific conversation detail you were not given.",
+    "outreach_message": "Write a 2-3 sentence message to a recruiter or hiring manager at the company. Use [name] as a placeholder for the recipient.",
     "interview_questions": "Write 12 likely interview questions, one per line, formatted 'category|question' where category is one of technical, behavioral, gap, company, ask.",
 }
 

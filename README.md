@@ -57,6 +57,35 @@ flowchart LR
 Full diagrams (layers, sequence, application state machine, data model, extension points):
 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
+## Why JobPilotAI is different
+
+The job-search tool market splits into a few camps. Each solves one slice and creates its own problem. (This is a
+general-knowledge comparison by category, not a feature audit of any named product — check current offerings
+before relying on it.)
+
+| Typical approach | The problem users hit | What JobPilotAI does instead |
+| --- | --- | --- |
+| **Mass auto-apply bots** (spray hundreds of applications) | Spam, mismatched roles, invented answers, accounts flagged by employers | Quality over volume: ranked matches, **you approve every application**, nothing recorded as submitted without proof, duplicates blocked |
+| **Resume keyword optimisers** | Encourage stuffing in skills you don't have | **Truth guard + Proof Map**: only facts from your profile; missing keywords are *reported, never added* |
+| **Job trackers / boards** | Passive spreadsheets; no help deciding where to aim | **Skill what-if simulator** tells you which skill would lift your scores most across *your* real job list |
+| **Generic interview-prep chatbots** | Canned questions, no grading, can coach you to bluff | **Mock-interview grader** scores your actual answers (STAR, metrics, ownership) and warns when you claim skills you don't have |
+| **Everything lives in someone's cloud** | Lock-in, opaque AI | Runs locally/offline, bring-your-own model (Claude or none), pluggable sources, **full audit log** |
+
+### Signature features
+
+* **Proof Map** — for every skill a job asks for: ✅ *proven* by a specific experience bullet, ⚠️ *listed only*
+  (be ready to back it up) or ❌ *missing — don't claim it*.
+* **Job Trust Score** — transparent signals for scam/ghost postings (pay-to-work fees, Telegram/WhatsApp contact,
+  "no experience, $900/day", hidden employer, stale listing…). Signals you can verify, not accusations.
+* **Skill what-if simulator** — "Learn Kubernetes → +12.7 average score across 2 of your jobs", with an honest
+  learn-it-first plan. The agent never adds a skill you haven't earned.
+* **Mock-interview coach** — type an answer to any generated question and get a score, STAR coverage, and fixes.
+* **Follow-up / thank-you / recruiter-note drafts** — grounded in your profile, same truth check, never auto-sent.
+* **Saved searches (+ optional scheduler)** — surface only *new* matches and notify you.
+* **Breadth of roles** — 130+ recognised skills across engineering, AI/ML, security, product/design, marketing,
+  finance/ops and healthcare, with sample listings in each.
+* **Safety** — sign-in brute-force throttling, per-account isolation, one-click data deletion, light/dark UI.
+
 ### Quick start
 
 ```bash
@@ -539,6 +568,7 @@ Or with Docker: `docker compose up --build` (set `SECRET_KEY` in `.env` first).
 | `SECRET_KEY` | random per start | Signs session tokens. Set a long random value to keep sessions across restarts. |
 | `LLM_PROVIDER` | `auto` | `auto` uses Claude when `ANTHROPIC_API_KEY` is set, otherwise the offline provider. |
 | `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` | – / `claude-sonnet-5-5` | Enables Claude for summaries, letters, answer drafts and interview questions. |
+| `SAVED_SEARCH_INTERVAL_MINUTES` | `0` | Auto-run saved searches every N minutes (0 = off). |
 | `JOB_SOURCES` | `sample` | Comma list: `sample` (offline demo data), `remotive` (public remote-jobs API). |
 
 Never commit `.env`, API keys, or payment secrets (`.env` is git-ignored).
@@ -571,7 +601,9 @@ Automatic submission to employer systems is **not** enabled: it requires a per-s
 | Resumes | `POST /api/jobs/{id}/resume`, `/resumes/base`, `GET /resumes`, `/resumes/{id}/export`, `/resumes/{a}/compare/{b}`, `POST /resumes/{id}/approve` |
 | Applications | `POST /api/jobs/{id}/prepare`, `PUT /applications/{id}/answers`, `POST …/approve`, `…/submit`, `…/confirm`, `…/cancel`, `PUT …/status`, `PATCH …/notes` |
 | Agents | `POST /api/workflows`, `GET /workflows/{id}`, `POST …/cancel`, `…/resume` |
-| Insight | `GET /api/analytics`, `/audit`, `/notifications` |
+| Insight | `GET /api/analytics`, `/audit`, `/notifications`, `/insights/skill-impact` |
+| Differentiators | `GET /api/jobs/{id}/evidence` (Proof Map), `/jobs/{id}/trust`, `POST /jobs/{id}/interview-feedback`, `POST /applications/{id}/draft` |
+| Saved searches | `POST/GET /api/searches`, `POST /searches/{id}/run`, `/searches/run-all`, `DELETE /searches/{id}` |
 
 ---
 
@@ -793,7 +825,7 @@ The long-term vision is a personal AI job-search agent that can discover opportu
 ## 15. Project Status
 
 **Development status:** Working MVP foundation (v0.1.0). The core "find → analyse → tailor → prepare → approve →
-track" loop is implemented with a 39-test automated suite. Items are marked only as far as they were verified.
+track" loop is implemented with a 63-test automated suite and a browser click-through of every screen. Items are marked only as far as they were verified.
 
 - `[x]` Implemented and tested.
 - `[ ]` Planned or not yet completed.
@@ -811,7 +843,9 @@ track" loop is implemented with a 39-test automated suite. Items are marked only
 - [x] Pluggable job sources, normalisation, cross-source de-duplication, manual job import
 - [~] Remotive live source (written against its public API; not exercised against the live service in tests)
 - [x] Skill/requirement/salary/work-mode extraction, explainable match score, gaps and disqualifier flags
-- [ ] Scheduled searches, expired-listing detection, saved search configurations
+- [x] Saved searches, on-demand and optional scheduled runs (new-job notifications)
+- [x] Job Trust Score (scam/ghost-posting signals)
+- [ ] Expired-listing detection against live sources
 
 **Applications & agents**
 - [x] Cover letters and answer drafts grounded in profile facts; sensitive answers never guessed
@@ -823,12 +857,14 @@ track" loop is implemented with a 39-test automated suite. Items are marked only
 **Tracking, insight, interview**
 - [x] Application tracker with timeline, notes, follow-ups, CSV export, analytics (confirmed vs. estimated)
 - [x] Interview questions, resume-based questions, STAR template, study plan
-- [ ] Mock interviews with answer feedback, coding/SQL practice
+- [x] Mock-interview answer grading, Proof Map, skill what-if simulator, follow-up/thank-you/recruiter drafts
+- [ ] Voice/video mock interviews, coding/SQL practice
 
 **Platform**
 - [x] Claude provider via the Anthropic SDK (`[~]` not exercised live in tests — offline provider is what the tests cover)
 - [x] Responsive web UI, Docker support
-- [ ] Email/messaging notifications (in-app notifications only), password reset, rate limiting
+- [x] Sign-in / sign-up rate limiting (in-memory; use a gateway or Redis for multi-process)
+- [ ] Email/messaging notifications (in-app notifications only), password reset
 - [ ] Payments, subscription management, billing history (plan *limits* exist; no billing)
 - [ ] Browser extension, mobile app, data-retention settings, Alembic migrations
 

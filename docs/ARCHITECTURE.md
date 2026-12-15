@@ -258,7 +258,27 @@ Account isolation: every query filters by `user_id`; foreign IDs return **404** 
 
 ---
 
-## 6. Extension points
+## 6. Differentiator services
+
+These are pure, deterministic functions in `jobpilot/services/` (no LLM calls, fully unit-tested), exposed by the API
+and consumed by the UI. Because they are explainable, users can verify them.
+
+| Service | Input → output | Why it matters |
+| --- | --- | --- |
+| `evidence.py` (Proof Map) | profile + job skills → per-skill status `proven / listed_only / missing` with the supporting bullets | Makes every resume claim auditable; stops bluffing |
+| `trust.py` (Job Trust Score) | posting → 0-100 score + verifiable signals | Protects users from scams and ghost listings |
+| `impact.py` (what-if) | profile + all saved jobs → skills ranked by simulated score gain | Turns a pile of jobs into a learning plan |
+| `answer_feedback.py` | question + answer → score, STAR coverage, fixes, invented-skill warnings | Grades real answers instead of generating canned ones |
+| `ratelimit.py` | sliding window per key | Brute-force protection on sign-in/sign-up |
+
+`agents/outreach.py` drafts follow-up / thank-you / recruiter messages through the same `ctx.generate()` →
+`truth_guard` path as cover letters (with a deterministic fallback), and refuses to draft a follow-up before the
+application is actually submitted. `agents/searches.py` + `scheduler.py` re-run saved searches (on demand or every
+`SAVED_SEARCH_INTERVAL_MINUTES`) and notify only about *new* jobs.
+
+---
+
+## 7. Extension points
 
 | To add… | Do this |
 | --- | --- |
@@ -270,7 +290,7 @@ Account isolation: every query filters by `user_id`; foreign IDs return **404** 
 
 ---
 
-## 7. Cross-cutting concerns
+## 8. Cross-cutting concerns
 
 * **Security** — PBKDF2-SHA256 (200k iterations) password hashes, HMAC-signed expiring bearer tokens, constant-time
   comparisons, `SECRET_KEY` required in production, secrets only via environment, upload size/type limits,
@@ -282,11 +302,11 @@ Account isolation: every query filters by `user_id`; foreign IDs return **404** 
 * **Analytics honesty** — `analytics.confirmed` contains measured counts; anything inferred (e.g. time saved)
   lives under `estimates` with its basis stated.
 
-## 8. Scaling path (when needed, not before)
+## 9. Scaling path (when needed, not before)
 
 1. SQLite → PostgreSQL (`DATABASE_URL`); add Alembic migrations (tables are created with `create_all` today).
 2. Replace FastAPI `BackgroundTasks` with a worker queue (Celery/RQ/Arq). `run_workflow(ctx, run_id)` is already
    idempotent and resumable, so it moves as-is.
-3. Move scheduled searches to a scheduler that enqueues `WorkflowRun`s.
-4. Put rate limiting and TLS at the reverse proxy / API gateway.
+3. Replace the in-process saved-search loop with a scheduler that enqueues `WorkflowRun`s.
+4. Move rate limiting to Redis or the API gateway (the in-memory limiter is per-process); terminate TLS at the proxy.
 5. Split agents into services only if a team or load profile demands it.

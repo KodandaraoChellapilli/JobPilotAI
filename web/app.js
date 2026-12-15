@@ -31,6 +31,8 @@ const pill = s => {
   const k = Object.keys(PILL).find(k => PILL[k].includes(s)) || "";
   return `<span class="pill ${k}">${esc(s.replace(/_/g, " "))}</span>`;
 };
+const trustBadge = t => !t || t.level === "high" ? "" :
+  `<span class="pill ${t.level === "low" ? "rejected" : "action"}" title="${esc(t.advice)}">⚠ trust ${t.score}</span>`;
 const scoreCls = s => s >= 75 ? "hi" : s < 50 ? "lo" : "";
 
 // ---------------------------------------------------------------- auth
@@ -63,9 +65,14 @@ async function dashboard() {
     ${runs.slice(0, 3).map(r => `<div class="row mute" style="margin-top:8px">Run #${r.id} ${pill(r.status)}<span class="steps">${r.steps.map(s => `${pill(s.status)} ${esc(s.name)}`).join(" → ")}</span><span>${esc(r.state.summary || r.error || "")}</span>
       ${["failed", "cancelled"].includes(r.status) ? `<button class="link" data-resume="${r.id}">resume</button>` : ""}${r.status === "running" ? `<button class="link" data-stop="${r.id}">stop</button>` : ""}</div>`).join("")}</div>
   <div class="grid"><div class="card"><h2>Notifications</h2>${[...notes.due_followups, ...notes.items].slice(0, 8).map(n => `<div>• ${esc(n.message)}</div>`).join("") || '<span class="mute">Nothing yet.</span>'}</div>
-  <div class="card"><h2>Skills to learn</h2>${a.missing_skill_recommendations.map(m => `<span class="tag miss">${esc(m.skill)} · ${m.requested_in_jobs}</span>`).join("") || '<span class="mute">Search for jobs to see gaps.</span>'}</div>
+  <div class="card"><h2>Learn this next <span class="mute">(what-if)</span></h2><div id="impact" class="mute">Calculating…</div></div>
   <div class="card"><h2>Plan & usage</h2><div>${esc(u.plan)} plan</div><div class="mute">${u.used.applications_prepared}/${u.limits.applications_prepared} applications · ${u.used.llm_calls}/${u.limits.llm_calls} AI calls this month</div>
     <div class="mute" style="margin-top:6px">${esc(a.estimates.basis)}</div></div></div>`;
+  api("/insights/skill-impact").then(r => {
+    $("#impact").innerHTML = r.skills.slice(0, 4).map(x => `<div style="margin-bottom:8px"><b style="color:var(--text)">${esc(x.skill)}</b> <span class="tag ok">+${x.avg_gain} avg</span>
+      <div class="mute">Raises ${x.jobs_improved} of your ${r.jobs_considered} jobs${x.jobs_becoming_strong_matches ? `, ${x.jobs_becoming_strong_matches} would become strong matches` : ""}.</div></div>`).join("")
+      + (r.skills.length ? '<div class="mute">Simulated from your real job list. The agent never adds a skill you haven\'t earned.</div>' : "") || "Search for jobs to see which skill would help most.";
+  }).catch(() => { $("#impact").textContent = "Create a profile and search for jobs to see this."; });
   $("#wgo").onclick = act(async () => { await api("/workflows", {method: "POST", body: {query: $("#wq").value, min_score: +$("#wmin").value}}); toast("Pipeline started"); setTimeout(render, 1500); });
   document.querySelectorAll("[data-resume]").forEach(b => b.onclick = act(async () => { await api(`/workflows/${b.dataset.resume}/resume`, {method: "POST"}); setTimeout(render, 1200); }));
   document.querySelectorAll("[data-stop]").forEach(b => b.onclick = act(async () => { await api(`/workflows/${b.dataset.stop}/cancel`, {method: "POST"}); render(); }));
@@ -135,11 +142,27 @@ async function jobs() {
   jobsCache = await api("/jobs");
   $("#view").innerHTML = `
   <div class="card"><h2>Find jobs</h2><div class="row"><input class="grow" id="q" placeholder="Title, skill or company"><input id="loc" placeholder="Location" style="width:160px">
-    <label class="row" style="margin:0"><input type="checkbox" id="rem" style="width:auto">Remote only</label><button id="go">Search</button><button class="sec" id="imp">Paste a job…</button></div>
-    <div id="sres" class="mute"></div></div><div id="jlist"></div>`;
+    <label class="row" style="margin:0"><input type="checkbox" id="rem" style="width:auto">Remote only</label><button id="go">Search</button><button class="sec" id="imp">Paste a job…</button><button class="sec" id="svs">Save search</button></div>
+    <div id="sres" class="mute"></div><div id="saved" style="margin-top:8px"></div></div><div id="jlist"></div>`;
+  const savedList = async () => {
+    const ss = await api("/searches");
+    $("#saved").innerHTML = ss.length ? `<div class="mute">Saved searches (<button class="link" id="runall">run all</button>):</div>` + ss.map(x => `<div class="row"><span class="tag">${esc(x.name)}</span><span class="mute">${esc(x.query)}${x.last_run ? ` · last run found ${x.last_new} new` : ""}</span><button class="link" data-srun="${x.id}">run</button><button class="link" data-sdel="${x.id}">delete</button></div>`).join("") : "";
+  };
+  savedList();
+  $("#saved").onclick = act(async e => {
+    if (e.target.id === "runall") { const r = await api("/searches/run-all", {method: "POST"}); toast(`${r.results.reduce((n, x) => n + x.new, 0)} new jobs across ${r.results.length} searches`); }
+    else if (e.target.dataset.srun) { const r = await api(`/searches/${e.target.dataset.srun}/run`, {method: "POST"}); toast(`${r.new} new jobs`); }
+    else if (e.target.dataset.sdel) await api(`/searches/${e.target.dataset.sdel}`, {method: "DELETE"});
+    else return;
+    jobsCache = await api("/jobs"); list(); savedList();
+  });
+  $("#svs").onclick = act(async () => {
+    const q = $("#q").value.trim(); if (!q) throw new Error("Type a search first");
+    await api("/searches", {method: "POST", body: {name: q, query: q, location: $("#loc").value, remote: $("#rem").checked ? true : null}}); toast("Search saved"); savedList();
+  });
   const list = () => $("#jlist").innerHTML = jobsCache.map(j => `<div class="card job"><div class="score ${scoreCls(j.score)}">${j.score == null ? "–" : Math.round(j.score)}</div>
     <div class="meta"><h3>${esc(j.title)}</h3><div class="mute">${esc(j.company)} · ${esc(j.location)} · ${esc(j.work_mode)}${j.salary_min ? ` · $${(j.salary_min / 1000)}k–${(j.salary_max / 1000)}k` : ""} · via ${esc([j.source, ...j.seen_in].join(", "))}</div>
-    <div>${j.required_skills.map(s => `<span class="tag">${esc(s)}</span>`).join("")}</div></div>
+    <div>${trustBadge(j.trust)}${j.required_skills.map(s => `<span class="tag">${esc(s)}</span>`).join("")}</div></div>
     <div class="row"><button class="sec" data-open="${j.id}">Details</button><button data-prep="${j.id}">Prepare application</button></div></div>`).join("") || '<div class="card mute">No jobs yet. Run a search.</div>';
   list();
   $("#jlist").onclick = act(async e => {
@@ -164,16 +187,30 @@ async function jobDetail(id) {
     <div>${m.matched_required.map(s => `<span class="tag ok">✓ ${esc(s)}</span>`).join("")}${m.missing_required.map(s => `<span class="tag miss">✗ ${esc(s)}</span>`).join("")}</div>
     ${m.flags.map(f => `<div class="warn">⚠ ${esc(f)}</div>`).join("")}
     <div class="mute">Breakdown: ${Object.entries(m.breakdown).map(([k, v]) => `${k} ${v == null ? "n/a" : Math.round(v * 100) + "%"}`).join(" · ")}</div>` : '<p class="mute">Create a profile to see your match.</p>'}
+    ${j.trust.signals.length ? `<div class="ai-note" style="margin-top:8px"><b>Job trust ${j.trust.score}/100 (${esc(j.trust.level)})</b> - ${esc(j.trust.advice)}${j.trust.signals.map(x => `<div>• ${esc(x.text)}</div>`).join("")}</div>` : `<div class="mute" style="margin-top:6px">✓ Job trust ${j.trust.score}/100 - no red flags detected</div>`}
+    <div id="proof"></div>
     <details><summary>Job description</summary><pre>${esc(j.description)}</pre></details>
     <div class="row" style="margin-top:10px"><button class="sec" id="rs">Tailor resume</button><button class="sec" id="iv">Interview prep</button><button class="sec" id="bm">${j.bookmarked ? "Unbookmark" : "Bookmark"}</button></div><div id="extra"></div>`;
   $("#view").prepend(box); box.scrollIntoView();
+  api(`/jobs/${id}/evidence`).then(ev => {
+    const icon = {proven: "✅", listed_only: "⚠️", missing: "❌"}, label = {proven: "Proven", listed_only: "Listed only", missing: "Missing - don't claim"};
+    $("#proof", box).innerHTML = `<h3>Proof map</h3><div class="mute">${esc(ev.summary)}</div>` + ev.rows.map(r => `<div style="margin:4px 0"><span class="pill ${r.status === "proven" ? "offer" : r.status === "missing" ? "rejected" : "action"}">${icon[r.status]} ${label[r.status]}</span> <b>${esc(r.skill)}</b>${r.required ? "" : ' <span class="mute">(preferred)</span>'}${r.years ? ` <span class="mute">~${r.years}y</span>` : ""}
+      ${r.evidence.map(e => `<div class="mute" style="margin-left:18px">↳ ${esc(e.role)}${e.company ? " @ " + esc(e.company) : ""}: ${esc(e.bullet)}</div>`).join("")}</div>`).join("")
+      + (ev.weak.length ? `<div class="warn">Be ready to back up: ${ev.weak.map(esc).join(", ")} (on your skills list but not shown in any role).</div>` : "");
+  }).catch(() => {});
   $("#rs", box).onclick = act(async () => showResume(await api(`/jobs/${id}/resume`, {method: "POST"})));
   $("#bm", box).onclick = act(async () => { await api(`/jobs/${id}/bookmark`, {method: "POST"}); toast("Updated"); });
   $("#iv", box).onclick = act(async () => {
     const p = await api(`/jobs/${id}/interview-prep`, {method: "POST"});
-    $("#extra", box).innerHTML = Object.entries(p.questions).map(([c, qs]) => `<h3>${esc(c)}</h3>${qs.map(q => `<div>• ${esc(q)}</div>`).join("")}`).join("")
+    $("#extra", box).innerHTML = Object.entries(p.questions).map(([c, qs]) => `<h3>${esc(c)}</h3>${qs.map(q => `<details><summary>${esc(q)}</summary><textarea data-ans placeholder="Type your answer… (be truthful - the coach flags skills you don't have)"></textarea><div class="row" style="margin-top:6px"><button class="sec" data-grade="${esc(q)}">Get feedback</button></div><div data-fb></div></details>`).join("")}`).join("")
       + `<h3>From your resume</h3>${p.resume_based_questions.map(q => `<div>• ${esc(q)}</div>`).join("")}<h3>Study plan</h3>${p.study_plan.map(s => `<div>Day ${s.day}: <b>${esc(s.focus)}</b> - ${esc(s.task)}</div>`).join("")}
       <h3>STAR method</h3>${Object.entries(p.star_template).map(([k, v]) => `<div><b>${k}</b>: ${esc(v)}</div>`).join("")}<p class="mute">${esc(p.company_research)}</p>`;
+    $("#extra", box).onclick = act(async e => {
+      const q = e.target.dataset.grade; if (!q) return;
+      const d = e.target.closest("details"), fb = await api(`/jobs/${id}/interview-feedback`, {method: "POST", body: {question: q, answer: d.querySelector("[data-ans]").value}});
+      d.querySelector("[data-fb]").innerHTML = `<div class="ai-note" style="margin-top:8px"><b>${fb.score}/100 · ${esc(fb.verdict)}</b> <span class="mute">(${fb.words} words)</span>
+        ${fb.strengths.map(x => `<div>✓ ${esc(x)}</div>`).join("")}${fb.improvements.map(x => `<div class="warn">→ ${esc(x)}</div>`).join("")}${fb.warnings.map(x => `<div class="err">⚠ ${esc(x)}</div>`).join("")}</div>`;
+    });
   });
 }
 
@@ -192,11 +229,18 @@ async function applications() {
         ${["needs_verification", "needs_manual", "approved"].includes(a.status) ? `<button class="sec" data-confirm="${a.id}">I submitted it</button>` : ""}
         ${["submitted", "interview", "offer", "rejected", "withdrawn"].includes(a.status) ? ["interview", "offer", "rejected", "withdrawn"].map(s => `<button class="sec" data-status="${a.id}:${s}">${s}</button>`).join("") : ""}
         ${!["submitted", "interview", "offer", "rejected", "withdrawn", "cancelled"].includes(a.status) ? `<button class="bad" data-cancel="${a.id}">Cancel</button>` : ""}
+        ${["submitted", "interview", "offer"].includes(a.status) ? `<button class="sec" data-draft="${a.id}:follow_up">Draft follow-up</button>` : ""}${["interview", "offer"].includes(a.status) ? `<button class="sec" data-draft="${a.id}:thank_you">Draft thank-you</button>` : ""}${!["cancelled", "rejected", "withdrawn"].includes(a.status) ? `<button class="sec" data-draft="${a.id}:outreach">Draft recruiter note</button>` : ""}
         ${a.job.url ? `<a href="${esc(a.job.url)}" target="_blank" rel="noopener noreferrer">Job posting ↗</a>` : ""}</div>
       <div class="row" style="margin-top:8px"><input class="grow" data-notes="${a.id}" placeholder="Notes" value="${esc(a.notes)}"><input type="date" data-fu="${a.id}" value="${esc(a.follow_up_date)}"><button class="sec" data-sn="${a.id}">Save</button></div></div>`).join("") || '<div class="card mute">No applications yet. Prepare one from the Jobs tab.</div>');
   $("#csv").onclick = act(async e => { e.preventDefault(); const t = await api("/applications/export"); const w = window.open(); w.document.write("<pre>" + esc(t) + "</pre>"); });
   $("#view").onclick = act(async e => {
     const d = e.target.dataset, post = (p, b) => api(p, {method: "POST", body: b});
+    if (d.draft) {
+      const [id, kind] = d.draft.split(":"), r = await post(`/applications/${id}/draft`, {kind});
+      const host = $(`#app${id}`); host.querySelector(".draft")?.remove();
+      host.insertAdjacentHTML("beforeend", `<div class="draft ai-note" style="margin-top:10px"><b>${esc(kind.replace("_", " "))} draft</b> <span class="mute">${r.ai_generated ? "AI-written, truth-checked" : "template, truth-checked"} · ${esc(r.note)}</span><textarea style="min-height:140px;margin-top:6px">${esc(r.text)}</textarea></div>`);
+      return;
+    }
     if (d.approve) await post(`/applications/${d.approve}/approve`);
     else if (d.submit) { const r = await post(`/applications/${d.submit}/submit`); toast(r.status === "submitted" ? "Submitted ✔" : r.status === "needs_verification" ? "Package ready - finish on the employer site, then click 'I submitted it'" : r.status.replace(/_/g, " ")); }
     else if (d.confirm) { const ref = prompt("Paste the confirmation number/email text (optional)") ?? null; if (ref === null) return; await post(`/applications/${d.confirm}/confirm`, {reference: ref}); }

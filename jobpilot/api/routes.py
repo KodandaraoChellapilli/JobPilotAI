@@ -8,10 +8,14 @@ from sqlalchemy import delete, select
 
 from .. import models as M
 from ..agents import application as app_agent
-from ..agents import analysis, discovery, interview, orchestrator, resume as resume_agent, tracker
+from ..agents import analysis, discovery, interview, orchestrator, outreach, resume as resume_agent, searches as search_agent, tracker
 from ..agents.base import AgentContext, AgentError
 from ..agents.profile import parse_resume_text
 from ..services import ledger
+from ..services.answer_feedback import grade_answer
+from ..services.evidence import build_evidence
+from ..services.impact import skill_impact
+from ..services.trust import trust_score
 from ..services.security import hash_password, make_token, verify_password
 from ..services.skills import canonical
 from . import schemas as S
@@ -37,7 +41,9 @@ def job_out(job: M.Job, match: M.Match | None = None, full: bool = False) -> dic
          "salary_min": job.salary_min, "salary_max": job.salary_max, "url": job.url, "source": job.source, "seen_in": job.seen_in,
          "required_skills": job.required_skills, "preferred_skills": job.preferred_skills, "min_years": job.min_years,
          "bookmarked": job.bookmarked, "status": job.status,
-         "score": match.score if match else None, "match": match.detail if match and full else None}
+         "score": match.score if match else None, "match": match.detail if match and full else None,
+         "trust": trust_score({"description": job.description, "company": job.company, "salary_min": job.salary_min,
+                               "posted_at": job.posted_at, "required_skills": job.required_skills, "preferred_skills": job.preferred_skills})}
     if full:
         d["description"] = job.description
     return d
@@ -67,6 +73,10 @@ def health(request: Request):
 @router.post("/auth/register", status_code=201)
 def register(body: S.Credentials, request: Request, db=Depends(get_db)):
     email = body.email.lower().strip()
+    ip = request.client.host if request.client else "?"
+    if request.app.state.register_limiter.blocked(ip):
+        raise HTTPException(429, "Too many sign-ups from this address. Try again later.")
+    request.app.state.register_limiter.record(ip)
     if db.scalar(select(M.User).where(M.User.email == email)):
         raise HTTPException(409, "That email is already registered.")
     u = M.User(email=email, password_hash=hash_password(body.password))
@@ -79,9 +89,15 @@ def register(body: S.Credentials, request: Request, db=Depends(get_db)):
 
 @router.post("/auth/login")
 def login(body: S.Credentials, request: Request, db=Depends(get_db)):
-    u = db.scalar(select(M.User).where(M.User.email == body.email.lower().strip()))
+    email = body.email.lower().strip()
+    lim = request.app.state.login_limiter
+    if lim.blocked(email):
+        raise HTTPException(429, "Too many failed sign-in attempts. Please wait a few minutes and try again.")
+    u = db.scalar(select(M.User).where(M.User.email == email))
     if not u or not verify_password(body.password, u.password_hash):
+        lim.record(email)
         raise HTTPException(401, "Invalid email or password.")
+    lim.reset(email)
     s = request.app.state.settings
     return {"token": make_token(u.id, s.secret_key, s.token_ttl_seconds), "email": u.email}
 
@@ -95,7 +111,7 @@ def me(ctx: AgentContext = Depends(get_ctx)):
 def delete_account(ctx: AgentContext = Depends(get_ctx)):
     """Erase everything we hold about the user (README: users can delete their information)."""
     uid = ctx.user.id
-    for model in (M.Notification, M.UsageRecord, M.Application, M.ResumeVersion, M.Match, M.Job, M.WorkflowRun, M.Profile, M.AuditLog):
+    for model in (M.SavedSearch, M.Notification, M.UsageRecord, M.Application, M.ResumeVersion, M.Match, M.Job, M.WorkflowRun, M.Profile, M.AuditLog):
         ctx.db.execute(delete(model).where(model.user_id == uid))
     ctx.db.delete(ctx.user)
 
@@ -447,3 +463,82 @@ def resume_workflow(rid: int, request: Request, bg: BackgroundTasks, ctx: AgentC
     ctx.db.commit()
     bg.add_task(_run_in_background, request.app, ctx.user.id, r.id)
     return _run_out(r)
+
+
+# ------------------------------------------------------------------ differentiators
+def _job_profile_pair(ctx: AgentContext, job_id: int):
+    j = _owned(ctx, M.Job, job_id)
+    try:
+        return j, ctx.profile_dict()
+    except AgentError as e:
+        raise _http(e)
+
+
+@router.get("/jobs/{job_id}/evidence")
+def job_evidence(job_id: int, ctx: AgentContext = Depends(get_ctx)):
+    """Proof Map: which real experience backs each skill this job asks for."""
+    j, p = _job_profile_pair(ctx, job_id)
+    return build_evidence(p, {"required_skills": j.required_skills, "preferred_skills": j.preferred_skills})
+
+
+@router.get("/jobs/{job_id}/trust")
+def job_trust(job_id: int, ctx: AgentContext = Depends(get_ctx)):
+    j = _owned(ctx, M.Job, job_id)
+    return trust_score({"description": j.description, "company": j.company, "salary_min": j.salary_min, "posted_at": j.posted_at,
+                        "required_skills": j.required_skills, "preferred_skills": j.preferred_skills})
+
+
+@router.post("/jobs/{job_id}/interview-feedback")
+def interview_feedback(job_id: int, body: S.FeedbackIn, ctx: AgentContext = Depends(get_ctx)):
+    j, p = _job_profile_pair(ctx, job_id)
+    ledger.audit(ctx.db, ctx.user.id, "mock_interview_answer_graded", job_id=j.id)
+    return grade_answer(body.question, body.answer, p, j.required_skills + j.preferred_skills)
+
+
+@router.get("/insights/skill-impact")
+def insights_skill_impact(min_score: float = 0, ctx: AgentContext = Depends(get_ctx)):
+    """What-if: how much would learning each missing skill raise your scores across your jobs?"""
+    try:
+        p = ctx.profile_dict()
+    except AgentError as e:
+        raise _http(e)
+    jobs = [analysis.job_dict(j) for j in ctx.db.scalars(select(M.Job).where(M.Job.user_id == ctx.user.id)).all()]
+    return {"jobs_considered": len(jobs), "skills": skill_impact(p, jobs)}
+
+
+@router.post("/applications/{app_id}/draft")
+def draft_message(app_id: int, body: S.DraftIn, ctx: AgentContext = Depends(get_ctx)):
+    return _guard(outreach.draft, ctx, _app(ctx, app_id), body.kind)
+
+
+@router.post("/searches", status_code=201)
+def create_search(body: S.SavedSearchIn, ctx: AgentContext = Depends(get_ctx)):
+    s = M.SavedSearch(user_id=ctx.user.id, **body.model_dump())
+    ctx.db.add(s)
+    ctx.db.flush()
+    return _search_out(s)
+
+
+def _search_out(s: M.SavedSearch) -> dict:
+    return {"id": s.id, "name": s.name, "query": s.query, "location": s.location, "remote": s.remote, "last_run": s.last_run, "last_new": s.last_new}
+
+
+@router.get("/searches")
+def list_searches(ctx: AgentContext = Depends(get_ctx)):
+    return [_search_out(s) for s in ctx.db.scalars(select(M.SavedSearch).where(M.SavedSearch.user_id == ctx.user.id)).all()]
+
+
+@router.post("/searches/run-all")
+def run_all_searches(ctx: AgentContext = Depends(get_ctx)):
+    return {"results": search_agent.run_all(ctx)}
+
+
+@router.post("/searches/{sid}/run")
+def run_one_search(sid: int, ctx: AgentContext = Depends(get_ctx)):
+    s = _owned(ctx, M.SavedSearch, sid)
+    return _guard(search_agent.run_search, ctx, s)
+
+
+@router.delete("/searches/{sid}", status_code=204)
+def delete_search(sid: int, ctx: AgentContext = Depends(get_ctx)):
+    ctx.db.delete(_owned(ctx, M.SavedSearch, sid))

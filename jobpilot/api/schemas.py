@@ -76,3 +76,19 @@ class NotesIn(BaseModel):
 
 class CoverLetterIn(BaseModel):
     text: str = Field(min_length=10)
+
+
+class FeedbackIn(BaseModel):
+    question: str = Field(min_length=3, max_length=500)
+    answer: str = Field(max_length=5000)
+
+
+class DraftIn(BaseModel):
+    kind: str = Field(pattern="^(follow_up|thank_you|outreach)$")
+
+
+class SavedSearchIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    query: str = Field(min_length=1, max_length=200)
+    location: str = ""
+    remote: bool | None = None

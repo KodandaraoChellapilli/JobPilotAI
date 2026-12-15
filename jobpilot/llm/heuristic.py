@@ -73,3 +73,18 @@ class HeuristicProvider:
             "ask|How does the team handle on-call, code review and technical debt?",
         ]
         return "\n".join(qs)
+
+    def _follow_up_email(self, f: dict) -> str:
+        m = _join(f.get("matched_skills", []), 3)
+        wait = f" about {f['days_since']} days ago" if f.get("days_since") is not None else " recently"
+        return (f"Subject: Following up on my {f['job_title']} application\n\nHello,\n\nI applied for the {f['job_title']} role at {f['company']}{wait} and wanted to reiterate my interest."
+                + (f" My experience with {m} fits what the role needs." if m else "") + "\nIs there any update on the hiring timeline, or anything further I can provide?\n\nThank you,\n" + f.get("name", ""))
+
+    def _thank_you_email(self, f: dict) -> str:
+        return (f"Subject: Thank you - {f['job_title']} interview\n\nHello,\n\nThank you for taking the time to speak with me about the {f['job_title']} role at {f['company']}. "
+                "[Add one specific thing you discussed that you found interesting.] I enjoyed learning more about the team and remain very interested.\n\nBest regards,\n" + f.get("name", ""))
+
+    def _outreach_message(self, f: dict) -> str:
+        m = _join(f.get("matched_skills", []), 3)
+        return (f"Hi [name], I'm applying for the {f['job_title']} role at {f['company']}." + (f" I've worked with {m} and would value 10 minutes to hear what the team is focused on." if m else " I'd value 10 minutes to hear what the team is focused on.")
+                + " Thanks for considering it.")
