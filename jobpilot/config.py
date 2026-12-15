@@ -26,6 +26,21 @@ def _load_dotenv(path: str = ".env") -> None:
                 os.environ.setdefault(k.strip(), v.strip())
 
 
+def _persisted_dev_secret(fresh: str, path: str = ".jobpilot_secret") -> str:
+    """Dev convenience: keep the generated key in a git-ignored file so restarts don't log everyone out."""
+    try:
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as fh:
+                saved = fh.read().strip()
+            if len(saved) >= 32:
+                return saved
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(fresh)
+        return fresh
+    except OSError:
+        return fresh
+
+
 @dataclass
 class Settings:
     app_env: str = "development"
@@ -56,4 +71,6 @@ class Settings:
             s.secret_key = e("SECRET_KEY")  # type: ignore[assignment]
         elif s.app_env == "production":
             raise RuntimeError("SECRET_KEY must be set in production")
+        elif not s.database_url.endswith(":memory:"):
+            s.secret_key = _persisted_dev_secret(s.secret_key)
         return s

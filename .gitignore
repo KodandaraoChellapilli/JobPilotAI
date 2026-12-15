@@ -4,3 +4,13 @@ __pycache__/
 .env
 *.db
 .pytest_cache/
+
+# editor/AI-assistant state (machine-specific, can contain private chats)
+.refact/
+.qodo/
+.claude/
+.vscode/
+.idea/
+
+# local dev secrets/state
+.jobpilot_secret

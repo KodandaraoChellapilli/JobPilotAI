@@ -102,3 +102,10 @@ def test_passwords_and_tokens():
     t = make_token(7, "k", 60)
     assert read_token(t, "k") == 7 and read_token(t, "other") is None and read_token(t + "x", "k") is None
     assert read_token(make_token(7, "k", -1), "k") is None  # expired
+
+
+def test_dev_secret_is_persisted_between_restarts(tmp_path):
+    from jobpilot.config import _persisted_dev_secret
+    f = str(tmp_path / "secret")
+    first = _persisted_dev_secret("a" * 40, f)
+    assert first == "a" * 40 and _persisted_dev_secret("b" * 40, f) == first   # second start reuses the saved key
