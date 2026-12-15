@@ -102,14 +102,14 @@ def login(body: S.Credentials, request: Request, db=Depends(get_db)):
 
 @router.get("/me")
 def me(ctx: AgentContext = Depends(get_ctx)):
-    return {"email": ctx.user.email, "plan": ctx.user.plan, "usage": ledger.usage_summary(ctx.db, ctx.user)}
+    return {"email": ctx.user.email, "plan": ledger.plan_of(ctx.user), "usage": ledger.usage_summary(ctx.db, ctx.user)}
 
 
 @router.delete("/account", status_code=204)
 def delete_account(ctx: AgentContext = Depends(get_ctx)):
     """Erase everything we hold about the user (README: users can delete their information)."""
     uid = ctx.user.id
-    for model in (M.UserSetting, M.SavedSearch, M.Notification, M.UsageRecord, M.Application, M.ResumeVersion, M.Match, M.Job, M.WorkflowRun, M.Profile, M.AuditLog):
+    for model in (M.InterviewEvent, M.InterviewSession, M.Invoice, M.Subscription, M.UserSetting, M.SavedSearch, M.Notification, M.UsageRecord, M.Application, M.ResumeVersion, M.Match, M.Job, M.WorkflowRun, M.Profile, M.AuditLog):
         ctx.db.execute(delete(model).where(model.user_id == uid))
     ctx.db.delete(ctx.user)
 

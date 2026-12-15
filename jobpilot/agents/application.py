@@ -7,6 +7,7 @@ from typing import Protocol
 
 from ..models import Application, Job, ResumeVersion
 from ..services import ledger
+from ..services.prefs import get_prefs
 from . import cover_letter as cl
 from . import resume as resume_agent
 from .analysis import analyze_job, latest_match
@@ -59,6 +60,10 @@ def prepare(ctx: AgentContext, job: Job) -> Application:
     if existing and existing.status != "cancelled":
         raise DuplicateApplication(f"You already have an application for this job (status: {existing.status}).")
     ledger.check_limit(ctx.db, ctx.user, "applications_prepared")
+    ledger.check_limit(ctx.db, ctx.user, "daily_applications")       # plan cap per day
+    prefs = get_prefs(ctx.db, ctx.user.id)
+    if ledger.applications_today(ctx.db, ctx.user) >= prefs["daily_limit"]:   # the user's own, stricter, cap
+        raise ledger.LimitExceeded(f"Daily application limit reached ({prefs['daily_limit']}/day, set in your application preferences).")
     ctx.profile()
     if latest_match(ctx, job.id) is None:
         analyze_job(ctx, job)

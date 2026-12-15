@@ -117,6 +117,17 @@ class SavedSearchIn(BaseModel):
     remote: bool | None = None
 
 
+class CheckoutIn(BaseModel):
+    plan: str = Field(max_length=20)
+
+
 class AutomationIn(BaseModel):
     modes: dict[str, str]
     acknowledge_terms: bool = False
+
+
+class ApplyPrefsIn(BaseModel):
+    min_score: int | None = Field(default=None, ge=0, le=100)
+    daily_limit: int | None = Field(default=None, ge=0, le=100)
+    max_per_run: int | None = Field(default=None, ge=1, le=20)
+    auto_prepare: bool | None = None

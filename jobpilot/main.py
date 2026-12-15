@@ -11,6 +11,8 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__
 from .connectors import build_connectors
 from .api.routes import router
+from .api.routes_pro import pro
+from .services.billing import Billing
 from .config import Settings
 from .db import make_session_factory
 from .llm import build_provider
@@ -21,7 +23,7 @@ from .sources import build_sources
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
 
-def create_app(settings: Settings | None = None, *, llm=None, sources=None, connectors=None) -> FastAPI:
+def create_app(settings: Settings | None = None, *, llm=None, sources=None, connectors=None, billing=None) -> FastAPI:
     """App factory - tests and alternative deployments inject their own settings/LLM/sources/connectors."""
     settings = settings or Settings.from_env()
     @asynccontextmanager
@@ -46,6 +48,8 @@ def create_app(settings: Settings | None = None, *, llm=None, sources=None, conn
     app.state.login_limiter = RateLimiter(max_events=8, window_seconds=300)       # failed logins per email
     app.state.register_limiter = RateLimiter(max_events=20, window_seconds=3600)  # sign-ups per client IP
     app.state.connectors = connectors if connectors is not None else build_connectors(settings)
+    app.state.billing = billing or Billing(settings)
+    _migrate_legacy_plans(app.state.engine)
 
     @app.exception_handler(LimitExceeded)
     async def _limit(_: Request, exc: LimitExceeded):
@@ -70,9 +74,19 @@ def create_app(settings: Settings | None = None, *, llm=None, sources=None, conn
         return resp
 
     app.include_router(router)
+    app.include_router(pro)
     if WEB_DIR.exists():
         app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
     return app
+
+
+def _migrate_legacy_plans(engine) -> None:
+    """Plans were renamed (accelerator -> professional, max -> premium); rewrite stored values once."""
+    from sqlalchemy import text
+    from .config import LEGACY_PLANS
+    with engine.begin() as conn:
+        for old, new in LEGACY_PLANS.items():
+            conn.execute(text("UPDATE users SET plan = :n WHERE plan = :o"), {"n": new, "o": old})
 
 
 def __getattr__(name: str):  # `uvicorn jobpilot.main:app` builds the app lazily

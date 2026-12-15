@@ -193,8 +193,10 @@ def test_account_isolation(client, user):
     assert client.get("/api/profile", headers=other).json() is None
 
 
-def test_plan_limit_enforced(client, user):
+def test_plan_limit_enforced(client, user, monkeypatch):
     from jobpilot.config import PLANS
+    monkeypatch.setitem(PLANS["free"], "daily_applications", 99)   # isolate the monthly cap (daily cap has its own test)
+    client.put("/api/application-preferences", json={"daily_limit": 99}, headers=user)
     search(client, user, "a")  # matches every sample job
     jobs = client.get("/api/jobs", headers=user).json()
     limit = PLANS["free"]["applications_prepared"]

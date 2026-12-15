@@ -183,3 +183,66 @@ class UserSetting(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     key: Mapped[str] = mapped_column(String(60))
     value: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class Subscription(Base):
+    """Mirror of the user's Stripe subscription. Stripe is the source of truth; webhooks keep this current."""
+    __tablename__ = "subscriptions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), unique=True, index=True)
+    stripe_customer_id: Mapped[str] = mapped_column(String(80), default="", index=True)
+    stripe_subscription_id: Mapped[str] = mapped_column(String(80), default="", index=True)
+    plan: Mapped[str] = mapped_column(String(20), default="free")
+    status: Mapped[str] = mapped_column(String(30), default="none")   # none|active|trialing|past_due|canceled|...
+    cancel_at_period_end: Mapped[bool] = mapped_column(Boolean, default=False)
+    current_period_end: Mapped[str] = mapped_column(String(40), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+
+class Invoice(Base):
+    __tablename__ = "invoices"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    stripe_invoice_id: Mapped[str] = mapped_column(String(80), unique=True)
+    number: Mapped[str] = mapped_column(String(60), default="")
+    amount_cents: Mapped[int] = mapped_column(Integer, default=0)
+    currency: Mapped[str] = mapped_column(String(10), default="usd")
+    status: Mapped[str] = mapped_column(String(20), default="")       # paid|open|payment_failed
+    hosted_url: Mapped[str] = mapped_column(String(500), default="")
+    period_start: Mapped[str] = mapped_column(String(40), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class StripeEvent(Base):
+    """Processed webhook ids, so a re-delivered event is never applied twice."""
+    __tablename__ = "stripe_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(80), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class InterviewSession(Base):
+    """A mock interview: questions, the user's answers and the graded feedback for each turn."""
+    __tablename__ = "interview_sessions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"), nullable=True)
+    kind: Mapped[str] = mapped_column(String(20), default="mixed")     # technical|behavioral|mixed
+    title: Mapped[str] = mapped_column(String(200), default="")
+    turns: Mapped[list] = mapped_column(JSON, default=list)            # [{question, category, answer, score, feedback, flags}]
+    status: Mapped[str] = mapped_column(String(20), default="in_progress")   # in_progress|completed
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class InterviewEvent(Base):
+    """A scheduled real interview (for reminders and the dashboard)."""
+    __tablename__ = "interview_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    application_id: Mapped[int | None] = mapped_column(ForeignKey("applications.id"), nullable=True)
+    starts_at: Mapped[str] = mapped_column(String(40))                 # ISO 8601
+    kind: Mapped[str] = mapped_column(String(30), default="interview")
+    location: Mapped[str] = mapped_column(String(300), default="")
+    notes: Mapped[str] = mapped_column(Text, default="")
+    reminded: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
