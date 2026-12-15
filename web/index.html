@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JobPilotAI</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231E3A8A'/%3E%3Cpath d='M7 16l18-8-6 16-3-6z' fill='%2310B981'/%3E%3C/svg%3E">
+<script src="theme.js"></script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">✈ JobPilot<span>AI</span></div>
+  <nav id="nav" hidden>
+    <a data-tab="dashboard">Dashboard</a><a data-tab="profile">Profile</a><a data-tab="jobs">Jobs</a>
+    <a data-tab="applications">Applications</a><a data-tab="activity">Activity</a>
+  </nav>
+  <div class="hdr-right">
+    <span id="who" hidden><span id="whoText"></span> <button class="link" id="logout">Sign out</button></span>
+    <button class="icon" id="theme" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">🌙</button>
+  </div>
+</header>
+<div id="toast" role="status" aria-live="polite"></div>
+<main id="view"></main>
+<script src="app.js"></script>
+</body>
+</html>
