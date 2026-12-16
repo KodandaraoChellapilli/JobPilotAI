@@ -9,7 +9,7 @@ from .truth_guard import unsupported_skills
 _STAR = {
     "situation": r"\b(when|while|at my|in my|our team|the project|we were|there was|last year|faced|context)\b",
     "task": r"\b(responsible|my role|my goal|needed to|had to|tasked|objective|the challenge|asked to)\b",
-    "action": r"\b(i (?:built|led|designed|wrote|implemented|created|decided|analy[sz]ed|proposed|set up|fixed|automated|organi[sz]ed|migrated|reduced|introduced)|i then|so i|i started)\b",
+    "action": r"\b(i (?:built|led|designed|wrote|implemented|created|decided|analy[sz]ed|proposed|set up|fixed|automated|organi[sz]ed|migrated|reduced|introduced|added|ran|used|developed|rebuilt|rewrote|refactored|replaced|removed|deployed|configured|tested|documented|investigated|worked|coordinated|negotiated|prioriti[sz]ed|mentored|reviewed|updated|improved|cleaned|monitored)|i then|so i|i started)\b",
     "result": r"\b(result(?:ed)?|outcome|as a result|led to|improved|reduced|increased|saved|delivered|achieved|which meant|ended up)\b",
 }
 _FILLER = re.compile(r"\b(um+|uh+|like,|you know|basically|kind of|sort of|i guess|stuff like that)\b", re.I)
