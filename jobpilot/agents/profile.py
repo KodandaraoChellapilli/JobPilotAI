@@ -39,13 +39,14 @@ def _heading(line: str) -> str | None:
 
 def parse_resume_text(text: str) -> dict:
     """Best-effort parser. Output is a *draft* the user must review and edit before it's relied on."""
+    text = text[:200_000]                      # a resume is never this long; bounds worst-case parse time
     lines = [l.rstrip() for l in text.replace("\r", "").split("\n")]
     out: dict = {"full_name": "", "email": "", "phone": "", "headline": "", "summary": "", "skills": [],
                  "experience": [], "education": [], "certifications": [], "projects": [], "warnings": []}
     first = next((l.strip() for l in lines if l.strip()), "")
     if first and not _heading(first) and "@" not in first and len(first.split()) <= 5:
         out["full_name"] = first.strip("# ")
-    m = re.search(r"[\w.+-]+@[\w-]+\.[\w.-]+", text)
+    m = re.search(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63})+", text) if "@" in text else None   # bounded: no quadratic backtracking
     out["email"] = m.group(0) if m else ""
     m = re.search(r"\+?\d[\d\s().-]{8,}\d", text)
     out["phone"] = m.group(0).strip() if m else ""

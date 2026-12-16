@@ -18,11 +18,10 @@ def _relevance(bullet: str, job: Job) -> int:
     return hits * 3 + len(title_words & set(re.findall(r"[a-z]{4,}", bullet.lower())))
 
 
-def render_html(text: str) -> str:
+def render_html(text: str, template: str = "classic", content: dict | None = None) -> str:
     """Print-friendly HTML (also what the browser connector turns into the PDF it uploads)."""
-    import html
-    return ("<html><head><meta charset=utf-8><style>body{font:14px/1.5 Georgia,serif;max-width:760px;margin:2em auto}</style></head><body>"
-            + html.escape(text).replace("\n", "<br>") + "</body></html>")
+    from ..services.docs import render_html as _render
+    return _render(text, template, content)
 
 
 def render_text(c: dict) -> str:
@@ -130,3 +129,46 @@ def _safe_summary(ctx: AgentContext, profile: dict, facts: dict, years: float) -
 
 def diff_versions(a: ResumeVersion, b: ResumeVersion) -> str:
     return "\n".join(difflib.unified_diff(a.text.splitlines(), b.text.splitlines(), a.label, b.label, lineterm=""))
+
+
+def edit(ctx: AgentContext, rv: ResumeVersion, changes: dict, label: str = "") -> ResumeVersion:
+    """User edits a resume. Saved as a NEW version (history is kept). Edits are fact-checked against the profile:
+    you can reword and reorder freely, but cannot add skills/employers/credentials your profile doesn't contain."""
+    from ..services.ats import ats_score
+    p = ctx.profile_dict()
+    content = {**rv.content}
+    for k in ("name", "email", "phone", "headline", "summary", "skills", "experience", "education", "certifications", "projects", "template"):
+        if k in changes and changes[k] is not None:
+            content[k] = changes[k]
+    problems = [x for x in check_resume_facts({**content, "experience": [{**e, "bullets": []} for e in content.get("experience", [])]}, p)]
+    bad_claims = validate_generated(" ".join([content.get("summary", "")] + [b for e in content.get("experience", []) for b in e.get("bullets", [])]),
+                                    p, total_years(p["experience"]))
+    if problems or bad_claims:
+        raise AgentError("Edit not saved - " + "; ".join(problems + bad_claims) + ". Add it to your Profile first if it is true.")
+    text = render_text(content)
+    job = ctx.db.get(Job, rv.job_id) if rv.job_id else None
+    jd = {"required_skills": job.required_skills, "preferred_skills": job.preferred_skills, "description": job.description} if job else None
+    report = {**quality_checks(content, text), "ats": ats_score(content, text, jd)["score"], "fact_check": "passed", "edited_from": rv.id}
+    nv = ResumeVersion(user_id=ctx.user.id, job_id=rv.job_id, label=label or f"{rv.label} (edited)", content=content, text=text, report=report, approved=False)
+    ctx.db.add(nv)
+    ctx.db.flush()
+    ctx.audit("resume", "resume_edited", resume_id=nv.id, from_resume=rv.id)
+    return nv
+
+
+def build_base(ctx: AgentContext, template: str = "classic", label: str = "") -> ResumeVersion:
+    rv = tailor(ctx, None, label)
+    rv.content = {**rv.content, "template": template}
+    return rv
+
+
+def structured_compare(a: ResumeVersion, b: ResumeVersion) -> dict:
+    from ..services.ats import ats_score
+    sa, sb = {s.lower(): s for s in a.content.get("skills", [])}, {s.lower(): s for s in b.content.get("skills", [])}
+    ba = {x for e in a.content.get("experience", []) for x in e.get("bullets", [])}
+    bb = {x for e in b.content.get("experience", []) for x in e.get("bullets", [])}
+    return {"a": {"id": a.id, "label": a.label, "ats": ats_score(a.content, a.text)["score"], "keyword_coverage": a.report.get("keyword_coverage")},
+            "b": {"id": b.id, "label": b.label, "ats": ats_score(b.content, b.text)["score"], "keyword_coverage": b.report.get("keyword_coverage")},
+            "skills_added": [sb[k] for k in sb if k not in sa], "skills_removed": [sa[k] for k in sa if k not in sb],
+            "summary_changed": a.content.get("summary") != b.content.get("summary"),
+            "bullets_added": len(bb - ba), "bullets_removed": len(ba - bb), "diff": diff_versions(a, b)}

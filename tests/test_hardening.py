@@ -37,9 +37,9 @@ def test_csv_export_neutralises_formulas_from_untrusted_job_data(client, user):
 
 # ---------------------------------------------------------------- uploads
 def test_resume_upload_limits(client, auth):
-    big = client.post("/api/profile/parse-resume-file", headers=auth, files={"file": ("r.txt", b"a" * 1_000_100)})
+    big = client.post("/api/profile/parse-resume-file", headers=auth, files={"file": ("r.txt", b"a" * 5_000_100)})
     assert big.status_code == 413
-    assert client.post("/api/profile/parse-resume-file", headers=auth, files={"file": ("r.pdf", b"%PDF")}).status_code == 415
+    assert client.post("/api/profile/parse-resume-file", headers=auth, files={"file": ("r.exe", b"MZ")}).status_code == 415
     ok = client.post("/api/profile/parse-resume-file", headers=auth, files={"file": ("r.txt", b"Jane Doe\njane@x.com\n\nSkills\nPython, SQL\n")})
     assert ok.status_code == 200 and "Python" in ok.json()["skills"]
 
@@ -118,3 +118,13 @@ def test_second_user_cannot_see_first_users_settings(client, user):
     client.put("/api/settings/automation", json={"modes": {"lever": "auto"}, "acknowledge_terms": True}, headers=user)
     other = signup(client, "second@example.com")
     assert {s["id"]: s["mode"] for s in client.get("/api/connectors", headers=other).json()["sites"]}["lever"] == "assist"
+
+
+def test_resume_parser_has_no_quadratic_blowup_on_hostile_input(client, auth):
+    """A long run of word characters used to make the email regex O(n^2) - one upload could stall the server."""
+    import time
+    for payload in (b"a" * 1_000_100, b"word " * 200_000, b"x" * 100_000 + b"@"):
+        t = time.time()
+        r = client.post("/api/profile/parse-resume-file", headers=auth, files={"file": ("r.txt", payload)})
+        assert r.status_code in (200, 413)
+        assert time.time() - t < 5, "parser too slow on hostile input"

@@ -68,7 +68,8 @@ def test_resume_versions_compare_export_and_approve(client, user):
     b = client.post(f"/api/jobs/{best_job(client, user)['id']}/resume", headers=user).json()
     assert client.get(f"/api/resumes/{a['id']}/compare/{b['id']}", headers=user).status_code == 200
     assert client.get(f"/api/resumes/{b['id']}/export?format=md", headers=user).text.startswith("# Vinny Test")
-    assert client.get(f"/api/resumes/{b['id']}/export?format=pdf", headers=user).status_code == 400
+    assert client.get(f"/api/resumes/{b['id']}/export?format=pdf", headers=user).content.startswith(b"%PDF")
+    assert client.get(f"/api/resumes/{b['id']}/export?format=rtf", headers=user).status_code == 400
     assert client.post(f"/api/resumes/{b['id']}/approve", headers=user).json()["approved"] is True
     assert len(client.get("/api/resumes", headers=user).json()) == 2
 
