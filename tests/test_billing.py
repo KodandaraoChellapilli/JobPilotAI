@@ -20,9 +20,14 @@ SECRET = "whsec_test"
 calls: list[httpx.Request] = []
 
 
+cancel_status = [200]
+
+
 def stripe_mock(request: httpx.Request) -> httpx.Response:
     calls.append(request)
     assert request.headers["authorization"] == "Bearer sk_test_x"
+    if request.method == "DELETE" and "/subscriptions/" in request.url.path:
+        return httpx.Response(cancel_status[0], json={})
     if request.url.path.endswith("/customers"):
         return httpx.Response(200, json={"id": "cus_1"})
     if request.url.path.endswith("/checkout/sessions"):
@@ -191,3 +196,27 @@ def test_daily_application_limit_is_enforced(client, user):
     assert client.post(f"/api/jobs/{jobs[0]['id']}/prepare", headers=auth).status_code == 201
     r2 = client.post(f"/api/jobs/{jobs[1]['id']}/prepare", headers=auth)
     assert r2.status_code == 402 and "Daily application limit" in r2.json()["detail"]
+
+
+def test_subscriber_cannot_check_out_twice(bclient):
+    bclient.app_ref = bclient.app
+    h = signup(bclient)
+    _checkout_done(bclient, h, plan="starter")
+    r = bclient.post("/api/billing/checkout", json={"plan": "premium"}, headers=h)
+    assert r.status_code == 400 and "Manage billing" in r.json()["detail"]
+    assert not any(c.url.path.endswith("/checkout/sessions") for c in calls)
+    assert bclient.post("/api/billing/portal", headers=h).status_code == 200
+
+
+def test_account_deletion_cancels_the_subscription_first(bclient):
+    bclient.app_ref = bclient.app
+    h = signup(bclient)
+    _checkout_done(bclient, h)
+    bclient.post("/api/interviews/events", json={"starts_at": "2030-01-01T10:00"}, headers=h)
+    cancel_status[0] = 500                                     # Stripe down: keep the account, don't keep charging a ghost
+    assert bclient.delete("/api/account", headers=h).status_code == 502
+    assert bclient.get("/api/me", headers=h).status_code == 200
+    cancel_status[0] = 200
+    assert bclient.delete("/api/account", headers=h).status_code == 204
+    assert [c.url.path for c in calls if c.method == "DELETE"][-1].endswith("/subscriptions/sub_1")
+    assert bclient.get("/api/me", headers=h).status_code == 401

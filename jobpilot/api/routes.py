@@ -10,6 +10,7 @@ from ..agents import analysis, discovery, interview, orchestrator, outreach, res
 from ..agents.base import AgentContext, AgentError
 from ..agents.profile import parse_resume_text
 from ..services import ledger
+from ..services.billing import BillingError
 from ..services.answer_feedback import grade_answer
 from ..services.evidence import build_evidence
 from ..services.impact import skill_impact
@@ -106,9 +107,13 @@ def me(ctx: AgentContext = Depends(get_ctx)):
 
 
 @router.delete("/account", status_code=204)
-def delete_account(ctx: AgentContext = Depends(get_ctx)):
+def delete_account(request: Request, ctx: AgentContext = Depends(get_ctx)):
     """Erase everything we hold about the user (README: users can delete their information)."""
     uid = ctx.user.id
+    try:
+        request.app.state.billing.cancel_for_deletion(ctx.db, ctx.user)   # never keep charging a deleted account
+    except BillingError as exc:
+        raise HTTPException(502, str(exc)) from None
     for model in (M.InterviewEvent, M.InterviewSession, M.Invoice, M.Subscription, M.UserSetting, M.SavedSearch, M.Notification, M.UsageRecord, M.Application, M.ResumeVersion, M.Match, M.Job, M.WorkflowRun, M.Profile, M.AuditLog):
         ctx.db.execute(delete(model).where(model.user_id == uid))
     ctx.db.delete(ctx.user)
@@ -122,6 +127,7 @@ def audit_log(limit: int = 100, ctx: AgentContext = Depends(get_ctx)):
 
 @router.get("/notifications")
 def notifications(ctx: AgentContext = Depends(get_ctx)):
+    interview.send_due_reminders(ctx)                      # turn interviews starting soon into notifications (idempotent)
     rows = ctx.db.scalars(select(M.Notification).where(M.Notification.user_id == ctx.user.id).order_by(M.Notification.id.desc()).limit(50)).all()
     due = [{"kind": "follow_up", "message": f"Follow up on application #{a.id}"} for a in tracker.due_followups(ctx)]
     return {"items": [{"id": n.id, "kind": n.kind, "message": n.message, "read": n.read, "at": n.created_at} for n in rows], "due_followups": due}
@@ -162,13 +168,20 @@ def parse_resume(body: S.ResumeText, ctx: AgentContext = Depends(get_ctx)):
 
 @router.post("/profile/parse-resume-file")
 async def parse_resume_file(file: UploadFile = File(...), ctx: AgentContext = Depends(get_ctx)):
+    """Import a resume from .pdf, .docx, .txt or .md. Returns a DRAFT profile for review."""
+    from ..services import docs
+    raw = await file.read(5_000_001)          # never buffer more than the limit
+    if len(raw) > 5_000_000:
+        raise HTTPException(413, "File too large (limit 5 MB)")
     name = (file.filename or "").lower()
-    if not name.endswith((".txt", ".md")):
-        raise HTTPException(415, "Only .txt and .md resumes are supported right now. Paste the text of PDF/Word resumes instead.")
-    raw = await file.read(1_000_001)          # never buffer more than the limit
-    if len(raw) > 1_000_000:
-        raise HTTPException(413, "File too large (limit 1 MB)")
-    return parse_resume_text(raw.decode("utf-8", errors="replace"))
+    if not name.endswith((".pdf", ".docx", ".txt", ".md")):
+        raise HTTPException(415, "Supported resume files: .pdf, .docx, .txt, .md")
+    try:
+        text = docs.extract_text(name, raw)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    ledger.audit(ctx.db, ctx.user.id, "resume_imported", format=name.rsplit(".", 1)[-1], chars=len(text))
+    return parse_resume_text(text)
 
 
 # ------------------------------------------------------------------ jobs
@@ -320,16 +333,6 @@ def approve_resume(rid: int, ctx: AgentContext = Depends(get_ctx)):
 @router.get("/resumes/{a}/compare/{b}", response_class=PlainTextResponse)
 def compare_resumes(a: int, b: int, ctx: AgentContext = Depends(get_ctx)):
     return resume_agent.diff_versions(_owned(ctx, M.ResumeVersion, a), _owned(ctx, M.ResumeVersion, b)) or "(identical)"
-
-
-@router.get("/resumes/{rid}/export")
-def export_resume(rid: int, format: str = "md", ctx: AgentContext = Depends(get_ctx)):
-    r = _owned(ctx, M.ResumeVersion, rid)
-    if format in ("md", "txt"):
-        return PlainTextResponse(r.text, headers={"Content-Disposition": f'attachment; filename="resume-{rid}.{format}"'})
-    if format == "html":  # print-friendly: use the browser's "Save as PDF"
-        return HTMLResponse(resume_agent.render_html(r.text))
-    raise HTTPException(400, "format must be md, txt or html (PDF/DOCX export is planned)")
 
 
 # ------------------------------------------------------------------ applications
@@ -530,7 +533,7 @@ def _run_in_background(app, user_id: int, run_id: int) -> None:
 
 
 def _run_out(r: M.WorkflowRun) -> dict:
-    return {"id": r.id, "status": r.status, "params": r.params, "steps": r.steps, "state": r.state, "error": r.error, "updated_at": r.updated_at}
+    return {"id": r.id, "kind": r.kind, "status": r.status, "params": r.params, "steps": r.steps, "state": r.state, "error": r.error, "updated_at": r.updated_at}
 
 
 @router.post("/workflows", status_code=202)

@@ -82,7 +82,8 @@ class Settings:
             llm_provider=e("LLM_PROVIDER", "auto"),
             anthropic_api_key=e("ANTHROPIC_API_KEY", ""),
             anthropic_model=e("ANTHROPIC_MODEL", "claude-sonnet-5-5"),
-            job_sources=tuple(x.strip() for x in e("JOB_SOURCES", "sample").split(",") if x.strip()),
+            # production defaults to real, keyless feeds; development defaults to the offline sample data
+            job_sources=tuple(x.strip() for x in e("JOB_SOURCES", "remotive,arbeitnow" if e("APP_ENV") == "production" else "sample").split(",") if x.strip()),
             saved_search_interval_minutes=int(e("SAVED_SEARCH_INTERVAL_MINUTES", "0") or 0),
             browser_headless=e("BROWSER_HEADLESS", "false").lower() in ("1", "true", "yes"),
             browser_channel=e("BROWSER_CHANNEL", ""),

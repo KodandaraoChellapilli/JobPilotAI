@@ -21,6 +21,7 @@ from . import ledger
 
 API = "https://api.stripe.com/v1"
 ACTIVE = {"active", "trialing"}
+ONGOING = ACTIVE | {"past_due", "unpaid", "incomplete", "paused"}     # Stripe may still charge these
 
 
 class BillingError(Exception):
@@ -85,6 +86,8 @@ class Billing:
         if plan not in PLANS or plan == "free" or not price:
             raise BillingError(f"'{plan}' is not available for purchase.")
         sub = self.sub_row(db, user)
+        if sub.stripe_subscription_id and sub.status in ONGOING:        # a second Checkout would bill them twice
+            raise BillingError("You already have a subscription. Use 'Manage billing' to change or cancel your plan.")
         if not sub.stripe_customer_id:
             sub.stripe_customer_id = self._post("/customers", {"email": user.email, "metadata": {"user_id": user.id}})["id"]
             db.flush()
@@ -102,6 +105,20 @@ class Billing:
         if not sub.stripe_customer_id:
             raise BillingError("You have no billing account yet. Choose a plan first.")
         return self._post("/billing_portal/sessions", {"customer": sub.stripe_customer_id, "return_url": f"{self.s.public_url}/"})["url"]
+
+    def cancel_for_deletion(self, db: Session, user: User) -> None:
+        """Stop charges before an account is erased. Raises (so deletion is aborted) if Stripe can't confirm."""
+        sub = db.scalar(select(Subscription).where(Subscription.user_id == user.id))
+        if not sub or not sub.stripe_subscription_id or sub.status not in ONGOING:
+            return
+        if not self.s.stripe_secret_key:
+            raise NotConfigured("You have an active subscription and billing is unavailable, so the account was not deleted.")
+        try:
+            r = self.http.delete(f"{API}/subscriptions/{sub.stripe_subscription_id}", headers={"Authorization": f"Bearer {self.s.stripe_secret_key}"})
+        except httpx.HTTPError as exc:
+            raise BillingError(f"Could not reach Stripe to cancel your subscription, so the account was not deleted: {exc}") from exc
+        if r.status_code >= 400 and r.status_code != 404:               # 404: already gone at Stripe
+            raise BillingError("Stripe could not cancel your subscription, so the account was not deleted. Please try again.")
 
     # ---- webhooks
     def verify(self, payload: bytes, header: str, tolerance: int = 300, now: float | None = None) -> dict:

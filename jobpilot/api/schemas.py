@@ -131,3 +131,52 @@ class ApplyPrefsIn(BaseModel):
     daily_limit: int | None = Field(default=None, ge=0, le=100)
     max_per_run: int | None = Field(default=None, ge=1, le=20)
     auto_prepare: bool | None = None
+
+
+class ResumeCreateIn(BaseModel):
+    job_id: int | None = None
+    template: str = Field(default="classic", max_length=20)
+    label: str = Field(default="", max_length=200)
+
+
+class ResumeEditIn(BaseModel):
+    label: str = Field(default="", max_length=200)
+    template: str | None = Field(default=None, max_length=20)
+    headline: str | None = Field(default=None, max_length=300)
+    summary: str | None = Field(default=None, max_length=2000)
+    skills: list[str] | None = Field(default=None, max_length=60)
+    experience: list[ExperienceIn] | None = Field(default=None, max_length=30)
+
+
+class TextIn(BaseModel):
+    text: str = Field(default="", max_length=30000)
+
+
+class InterviewStartIn(BaseModel):
+    kind: str = Field(default="mixed", max_length=20)
+    job_id: int | None = None
+    count: int = Field(default=6, ge=1, le=15)
+
+
+class AnswerIn(BaseModel):
+    index: int = Field(ge=0, le=50)
+    answer: str = Field(max_length=6000)
+
+
+class StarIn(BaseModel):
+    question: str = Field(min_length=3, max_length=500)
+    notes: str = Field(default="", max_length=6000)
+
+
+class BuddyIn(BaseModel):
+    question: str = Field(max_length=500)
+    partial: str = Field(default="", max_length=6000)
+    seconds: float = Field(default=0, ge=0, le=3600)
+
+
+class EventIn(BaseModel):
+    application_id: int | None = None
+    starts_at: str = Field(min_length=10, max_length=40)
+    kind: str = Field(default="interview", max_length=30)
+    location: str = Field(default="", max_length=300)
+    notes: str = Field(default="", max_length=2000)

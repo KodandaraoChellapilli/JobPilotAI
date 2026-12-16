@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from ..models import Application, Job, Match, WorkflowRun
 from ..services import ledger
-from . import analysis, application, discovery
+from . import analysis, application, career, discovery
 from .base import AgentContext, AgentError
 
 STEPS = ["discover", "analyze", "shortlist", "prepare"]
@@ -43,7 +43,7 @@ def run_workflow(ctx: AgentContext, run_id: int) -> WorkflowRun:
         return run
     run.status, run.error, run.cancel_requested = "running", "", False
     ctx.db.commit()
-    handlers = {"discover": _discover, "analyze": _analyze, "shortlist": _shortlist, "prepare": _prepare}
+    handlers = {"discover": _discover, "analyze": _analyze, "shortlist": _shortlist, "prepare": _prepare, **career.HANDLERS}
     try:
         for i, step in enumerate(list(run.steps)):
             if step["status"] == "done":
@@ -55,7 +55,8 @@ def run_workflow(ctx: AgentContext, run_id: int) -> WorkflowRun:
             _set(run, i, status="done", finished=_ts(), detail=detail)
             ctx.db.commit()
         run.status = "completed"
-        ledger.notify(ctx.db, ctx.user.id, "workflow_done", f"Job search run #{run.id} finished: {run.state.get('summary', '')}")
+        label = "Career agent" if run.kind == career.KIND else "Job search"
+        ledger.notify(ctx.db, ctx.user.id, "workflow_done", f"{label} run #{run.id} finished: {run.state.get('summary', '')}")
     except Cancelled:
         run.status = "cancelled"
         _mark_running_as(run, "cancelled")
