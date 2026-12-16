@@ -62,17 +62,18 @@ async function dashboard() {
     <p class="mute">Searches, scores and prepares applications for your review. It never submits anything by itself.</p>
     <div class="row"><input class="grow" id="wq" placeholder="Job title or skill, e.g. data engineer"><input id="wmin" type="number" value="60" style="width:90px" title="Minimum match score">
     <button id="wgo">Run pipeline</button></div>
-    ${runs.slice(0, 3).map(r => `<div class="row mute" style="margin-top:8px">Run #${r.id} ${pill(r.status)}<span class="steps">${r.steps.map(s => `${pill(s.status)} ${esc(s.name)}`).join(" → ")}</span><span>${esc(r.state.summary || r.error || "")}</span>
+    ${runs.slice(0, 3).map(r => `<div class="row mute" style="margin-top:8px">Run #${r.id} ${pill(r.status)}<span class="steps">${r.steps.map(s => `${pill(s.status)} ${esc(s.name.replace(/_/g, " "))}`).join(" → ")}</span><span>${esc(r.state.summary || r.error || "")}</span>
       ${["failed", "cancelled"].includes(r.status) ? `<button class="link" data-resume="${r.id}">resume</button>` : ""}${r.status === "running" ? `<button class="link" data-stop="${r.id}">stop</button>` : ""}</div>`).join("")}</div>
   <div class="grid"><div class="card"><h2>Notifications</h2>${[...notes.due_followups, ...notes.items].slice(0, 8).map(n => `<div>• ${esc(n.message)}</div>`).join("") || '<span class="mute">Nothing yet.</span>'}</div>
   <div class="card"><h2>Learn this next <span class="mute">(what-if)</span></h2><div id="impact" class="mute">Calculating…</div></div>
-  <div class="card"><h2>Plan & usage</h2><div>${esc(u.plan)} plan</div><div class="mute">${u.used.applications_prepared}/${u.limits.applications_prepared} applications · ${u.used.llm_calls}/${u.limits.llm_calls} AI calls this month</div>
+  <div class="card"><h2>Plan & usage</h2><div style="text-transform:capitalize">${esc(u.plan)} plan</div><div class="mute">${u.used.applications_prepared}/${u.limits.applications_prepared} applications · ${u.used.llm_calls}/${u.limits.llm_calls} AI calls this month</div>
     <div class="mute" style="margin-top:6px">${esc(a.estimates.basis.replace(/^ESTIMATE:/, "Estimate:"))}</div></div></div>`;
   api("/insights/skill-impact").then(r => {
     $("#impact").innerHTML = r.skills.slice(0, 4).map(x => `<div style="margin-bottom:8px"><b style="color:var(--text)">${esc(x.skill)}</b> <span class="tag ok">+${x.avg_gain} avg</span>
       <div class="mute">Raises ${x.jobs_improved} of your ${r.jobs_considered} jobs${x.jobs_becoming_strong_matches ? `, ${x.jobs_becoming_strong_matches} would become strong matches` : ""}.</div></div>`).join("")
       + (r.skills.length ? '<div class="mute">Simulated from your real job list. The agent never adds a skill you haven\'t earned.</div>' : "") || "Search for jobs to see which skill would help most.";
   }).catch(() => { $("#impact").textContent = "Create a profile and search for jobs to see this."; });
+  dashboardExtras().catch(e => toast(e.message));
   $("#wgo").onclick = act(async () => { await api("/workflows", {method: "POST", body: {query: $("#wq").value, min_score: +$("#wmin").value}}); toast("Pipeline started"); setTimeout(render, 1500); });
   document.querySelectorAll("[data-resume]").forEach(b => b.onclick = act(async () => { await api(`/workflows/${b.dataset.resume}/resume`, {method: "POST"}); setTimeout(render, 1200); }));
   document.querySelectorAll("[data-stop]").forEach(b => b.onclick = act(async () => { await api(`/workflows/${b.dataset.stop}/cancel`, {method: "POST"}); render(); }));
@@ -86,7 +87,7 @@ async function profile() {
   $("#view").innerHTML = `
   <div class="card"><h2>Import from resume</h2><p class="mute">Paste your resume text. You'll review the parsed draft before anything is saved.</p>
     <textarea id="rtext" placeholder="Paste resume text…" style="min-height:120px"></textarea>
-    <div class="row" style="margin-top:8px"><button class="sec" id="parse">Parse resume</button><input type="file" id="rfile" accept=".txt,.md" class="grow"></div><div id="warn" class="warn"></div></div>
+    <div class="row" style="margin-top:8px"><button class="sec" id="parse">Parse resume</button><button class="sec" id="liparse">Convert LinkedIn text</button><input type="file" id="rfile" accept=".pdf,.docx,.txt,.md" class="grow"></div><div id="warn" class="warn"></div></div>
   <div class="card"><h2>Candidate profile</h2>
     <div class="grid">${f("full_name", "Full name", p.full_name)}${f("email", "Email", p.email)}${f("phone", "Phone", p.phone)}${f("headline", "Headline", p.headline)}</div>
     ${f("skills", "Skills (comma separated)", (p.skills || []).join(", "))}
@@ -124,7 +125,13 @@ async function profile() {
     toast("Draft loaded - review, then Save");
   };
   $("#parse").onclick = act(async () => fill(await api("/profile/parse-resume", {method: "POST", body: {text: $("#rtext").value}})));
-  $("#rfile").onchange = act(async e => { $("#rtext").value = await e.target.files[0].text(); $("#parse").click(); });
+  $("#liparse").onclick = act(async () => fill(await api("/linkedin/to-profile", {method: "POST", body: {text: $("#rtext").value}})));
+  $("#rfile").onchange = act(async e => {
+    const body = new FormData(); body.append("file", e.target.files[0]);
+    const r = await fetch("/api/profile/parse-resume-file", {method: "POST", headers: {Authorization: "Bearer " + token}, body});
+    const data = await r.json(); if (!r.ok) throw new Error(data.detail || "Could not import that file");
+    fill(data);
+  });
   $("#save").onclick = act(async () => {
     const v = id => $("#" + id).value;
     let experience; try { experience = JSON.parse(v("experience") || "[]"); } catch { throw new Error("Experience must be valid JSON"); }
@@ -158,6 +165,12 @@ async function jobs() {
   $("#view").innerHTML = `
   <div class="card"><h2>Find jobs</h2><div class="row"><input class="grow" id="q" placeholder="Title, skill or company"><input id="loc" placeholder="Location" style="width:160px">
     <label class="row" style="margin:0"><input type="checkbox" id="rem" style="width:auto">Remote only</label><button id="go">Search</button><button class="sec" id="imp">Paste a job…</button><button class="sec" id="svs">Save search</button></div>
+    <div class="row filterbar"><span class="mute">Filter saved jobs:</span>
+      <select id="fmode"><option value="">Any work mode</option><option>remote</option><option>hybrid</option><option>onsite</option></select>
+      <select id="fscore"><option value="0">Any match</option><option value="50">50+</option><option value="70">70+</option><option value="85">85+</option></select>
+      <input id="fsal" type="number" min="0" step="5000" placeholder="Min salary" style="width:130px"><input id="fskill" placeholder="Skill" style="width:120px">
+      <select id="fage"><option value="0">Any date</option><option value="7">Past week</option><option value="30">Past month</option></select>
+      <select id="fsort"><option value="score">Best match</option><option value="salary">Highest pay</option><option value="newest">Newest</option></select></div>
     <div id="sres" class="mute"></div><div id="saved" style="margin-top:8px"></div></div><div id="jlist"></div>`;
   const savedList = async () => {
     const ss = await api("/searches");
@@ -180,6 +193,8 @@ async function jobs() {
     <div>${trustBadge(j.trust)}${j.required_skills.map(s => `<span class="tag">${esc(s)}</span>`).join("")}</div></div>
     <div class="row"><button class="sec" data-open="${j.id}">Details</button><button data-prep="${j.id}">Prepare application</button></div></div>`).join("") || '<div class="card mute">No jobs yet. Run a search.</div>';
   list();
+  const filtered = () => "/jobs?" + new URLSearchParams({work_mode: $("#fmode").value, min_score: $("#fscore").value, salary_min: $("#fsal").value || 0, skill: $("#fskill").value, posted_within_days: $("#fage").value, sort: $("#fsort").value});
+  document.querySelectorAll(".filterbar select, .filterbar input").forEach(el => el.onchange = act(async () => { jobsCache = await api(filtered()); list(); }));
   $("#jlist").onclick = act(async e => {
     const open = e.target.dataset.open, prep = e.target.dataset.prep;
     if (open) return jobDetail(+open);

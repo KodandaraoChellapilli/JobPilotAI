@@ -160,3 +160,31 @@ input[type=file] { padding: 6px; color: var(--text-2) }
 input[type=file]::file-selector-button { background: var(--brand-soft); color: var(--brand); border: 0; border-radius: 8px; padding: 6px 12px; margin-right: 10px; font: inherit; cursor: pointer }
 input[type=file]::file-selector-button:hover { background: var(--surface-muted) }
 details { margin: 4px 0 } details summary { font-weight: 500 }
+
+/* career platform */
+.listrow { padding: 8px 0; border-bottom: 1px solid var(--border) } .listrow:last-child { border-bottom: 0 }
+.barrow { display: grid; grid-template-columns: minmax(120px, 220px) 1fr 80px; gap: 10px; align-items: center; margin: 4px 0; font-size: 13px; text-transform: none }
+.meter { height: 8px; background: var(--surface-muted); border-radius: 99px; overflow: hidden }
+.meter i { display: block; height: 100%; background: var(--ai); border-radius: 99px } .meter i.full { background: var(--st-rejected-fg) }
+.grid.wide { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); align-items: start }
+.grid.plans { align-items: stretch } .grid > .card { margin-bottom: 0 } .grid { margin-bottom: 16px }
+pre.preview { white-space: pre-wrap; word-break: break-word; background: var(--surface-muted); color: var(--text); padding: 12px; border-radius: 8px; font-size: 12px; max-height: 360px; overflow: auto }
+.turn { padding: 12px 0; border-bottom: 1px solid var(--border) } .turn:last-child { border-bottom: 0 } .turn textarea { margin: 8px 0 4px }
+.filterbar { margin-top: 10px }
+.card a { color: var(--brand) }
+button:disabled { opacity: .5; cursor: not-allowed }
+.err { color: var(--st-rejected-fg) }
+.row > .steps { flex: 1 1 100%; min-width: 0 }
+@media (max-width: 700px) {
+  header { flex-wrap: wrap; gap: 8px; padding: 10px 12px }
+  nav { order: 3; flex-basis: 100% }
+  .hdr-right { margin-left: auto }
+  #whoText { display: none }
+  header { position: static }
+  .grid.wide { grid-template-columns: 1fr }
+  .barrow { grid-template-columns: 96px 1fr 56px }
+  .row > .grow, .row > input, .row > select { flex: 1 1 100%; width: 100% !important; min-width: 0 }
+  .row > input[type=checkbox] { flex: 0 0 auto; width: auto !important }
+}
+.row > span:not([class*="pill"]):not(.tag) { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere }
+@media (max-width: 700px) { .row > div { flex-shrink: 1; min-width: 0; max-width: 100% } }

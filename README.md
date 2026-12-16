@@ -105,6 +105,35 @@ draft, save, then search jobs or run the pipeline from the **Dashboard**. Intera
 
 ---
 
+## Career platform features
+
+| Area | What you get |
+|---|---|
+| Discovery | Remotive, Arbeitnow, Greenhouse, Lever and Adzuna sources; filters for work mode, pay, skill, age and score; explained recommendations |
+| Resume Studio | Tailored or base versions, fact-checked editor, 3 templates, ATS score and keyword analysis, comparison, PDF/DOCX/HTML/TXT export, PDF/DOCX import |
+| LinkedIn | Profile review, headline and About drafts, and LinkedIn text to draft profile (paste only; nothing is scraped) |
+| Interviews | Technical, behavioural and job-specific mock sessions, graded answers, history and analytics, STAR help, live Interview Buddy hints (dictation where the browser supports it), scheduling, 48-hour reminders, `.ics` download |
+| Career agent | Background run that scans, ranks, optionally prepares and drafts follow-ups; next-best actions; skills roadmap; salary and company insights |
+| Plans | Free, Starter, Professional and Premium with server-enforced limits, Stripe Checkout, billing portal and invoices |
+
+The agent never submits an application or sends a message on its own. Salary and company figures come only from
+postings you have collected, and the sample size is always shown. Interview Buddy is rule-based coaching on the
+text you type or dictate; it does not join or listen to live calls.
+
+### Integrations that need credentials
+
+| Integration | Settings | Without them |
+|---|---|---|
+| Stripe payments | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_STARTER/PROFESSIONAL/PREMIUM`, `PUBLIC_URL` | Everyone stays on Free; upgrade buttons are disabled |
+| Claude (AI writing) | `ANTHROPIC_API_KEY` | Built-in deterministic writer |
+| Adzuna jobs | `ADZUNA_APP_ID`, `ADZUNA_APP_KEY` | Source reports that it is not configured |
+| Greenhouse / Lever boards | `GREENHOUSE_BOARDS`, `LEVER_COMPANIES` (no key) | Source reports that no boards are set |
+
+**Stripe setup:** create three recurring Prices, copy their ids into the variables above, and add a webhook
+endpoint `POST {PUBLIC_URL}/api/billing/webhook` for `checkout.session.completed`,
+`customer.subscription.created/updated/deleted`, `invoice.paid` and `invoice.payment_failed`.
+Card details are handled by Stripe and never reach this application.
+
 ## 2. How the AI Agent Works
 
 The platform should work like a personal job-search assistant.

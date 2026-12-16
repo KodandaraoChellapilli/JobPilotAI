@@ -20,3 +20,7 @@ jobs:
       - name: Install browser for connector tests
         run: python -m playwright install --with-deps chromium
       - run: python -m pytest -q
+      - name: Browser regression (all screens, light/dark/mobile)
+        run: python -m pytest -q tests/browser
+        env:
+          RUN_BROWSER_TESTS: "1"

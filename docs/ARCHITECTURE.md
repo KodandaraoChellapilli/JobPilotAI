@@ -357,3 +357,22 @@ flowchart LR
 3. Replace the in-process saved-search loop with a scheduler that enqueues `WorkflowRun`s.
 4. Move rate limiting to Redis or the API gateway (the in-memory limiter is per-process); terminate TLS at the proxy.
 5. Split agents into services only if a team or load profile demands it.
+
+## Career platform modules
+
+```mermaid
+flowchart LR
+    UI[web/app.js + web/pro.js] --> R[api/routes.py]
+    UI --> P[api/routes_pro.py]
+    P --> CA[agents/career] --> O[agents/orchestrator<br/>background runs]
+    CA --> RC[agents/recommend] & IV[agents/interview] & LI[agents/linkedin]
+    P --> ATS[services/ats] & DOC[services/docs] & MK[services/market] & DB_[services/dashboard]
+    P --> B[services/billing] <-->|REST + signed webhooks| S[(Stripe)]
+    O --> SRC[sources/boards<br/>Greenhouse, Lever, Arbeitnow, Adzuna]
+```
+
+- **Limits** are checked on the server. Feature usage is counted from audit rows, so the Activity log and the
+  usage meters cannot disagree.
+- **Billing**: Stripe is the source of truth. Webhooks are verified (HMAC, 5-minute tolerance) and applied once.
+- **New tables**: subscriptions, invoices, stripe_events, interview_sessions, interview_events. They are created at
+  start-up; no existing table changes shape.
