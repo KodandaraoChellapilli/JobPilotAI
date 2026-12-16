@@ -1,6 +1,8 @@
 """Discovery agent: search sources -> normalise -> de-duplicate -> store jobs."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 from ..models import Job
 from ..services.dedupe import fingerprint
 from ..services.job_analysis import analyze_description
@@ -31,7 +33,14 @@ def discover(ctx: AgentContext, query: str, location: str = "", remote: bool | N
     return {"new": new, "duplicates": dupes, "errors": errors}
 
 
+def _clip(raw: RawJob) -> RawJob:
+    """Feeds can exceed column sizes; Postgres rejects those rows, so trim instead of failing the search."""
+    limits = {"external_id": 200, "title": 300, "company": 200, "location": 200, "url": 500, "employment_type": 30, "posted_at": 40, "work_mode": 20}
+    return replace(raw, **{k: (getattr(raw, k) or "")[:n] for k, n in limits.items()})
+
+
 def _store(ctx: AgentContext, raw: RawJob) -> Job | None:
+    raw = _clip(raw)
     fp = fingerprint(raw.title, raw.company, raw.location)
     existing = ctx.db.query(Job).filter_by(user_id=ctx.user.id, fingerprint=fp).one_or_none()
     if existing:

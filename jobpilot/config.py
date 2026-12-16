@@ -45,6 +45,14 @@ def _persisted_dev_secret(fresh: str, path: str = ".jobpilot_secret") -> str:
         return fresh
 
 
+def normalize_db_url(url: str) -> str:
+    """Hosts hand out postgres:// or postgresql:// URLs; SQLAlchemy needs to be told to use psycopg 3."""
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url[len(prefix):]
+    return url
+
+
 @dataclass
 class Settings:
     app_env: str = "development"
@@ -71,19 +79,25 @@ class Settings:
     stripe_webhook_secret: str = ""
     stripe_prices: dict = field(default_factory=dict)   # plan -> Stripe Price id
     public_url: str = "http://localhost:8000"
+    serverless: bool = False       # Vercel: no work survives the response, only /tmp is writable
 
     @classmethod
     def from_env(cls) -> "Settings":
         _load_dotenv()
         e = os.environ.get
+        serverless = bool(e("VERCEL"))
+        app_env = e("APP_ENV", "production" if serverless else "development")
+        # without a hosted database, serverless falls back to throwaway storage (the UI says so)
+        db_url = e("DATABASE_URL") or e("POSTGRES_URL") or ("sqlite:////tmp/jobpilot.db" if serverless else "sqlite:///./jobpilot.db")
         s = cls(
-            app_env=e("APP_ENV", "development"),
-            database_url=e("DATABASE_URL", "sqlite:///./jobpilot.db"),
+            app_env=app_env,
+            serverless=serverless,
+            database_url=normalize_db_url(db_url),
             llm_provider=e("LLM_PROVIDER", "auto"),
             anthropic_api_key=e("ANTHROPIC_API_KEY", ""),
             anthropic_model=e("ANTHROPIC_MODEL", "claude-sonnet-5-5"),
             # production defaults to real, keyless feeds; development defaults to the offline sample data
-            job_sources=tuple(x.strip() for x in e("JOB_SOURCES", "remotive,arbeitnow" if e("APP_ENV") == "production" else "sample").split(",") if x.strip()),
+            job_sources=tuple(x.strip() for x in e("JOB_SOURCES", "remotive,arbeitnow" if app_env == "production" else "sample").split(",") if x.strip()),
             saved_search_interval_minutes=int(e("SAVED_SEARCH_INTERVAL_MINUTES", "0") or 0),
             browser_headless=e("BROWSER_HEADLESS", "false").lower() in ("1", "true", "yes"),
             browser_channel=e("BROWSER_CHANNEL", ""),
@@ -93,7 +107,7 @@ class Settings:
             adzuna_app_id=e("ADZUNA_APP_ID", ""), adzuna_app_key=e("ADZUNA_APP_KEY", ""), adzuna_country=e("ADZUNA_COUNTRY", "us"),
             stripe_secret_key=e("STRIPE_SECRET_KEY", ""), stripe_webhook_secret=e("STRIPE_WEBHOOK_SECRET", ""),
             stripe_prices={p: e(f"STRIPE_PRICE_{p.upper()}", "") for p in ("starter", "professional", "premium") if e(f"STRIPE_PRICE_{p.upper()}", "")},
-            public_url=e("PUBLIC_URL", "http://localhost:8000").rstrip("/"),
+            public_url=e("PUBLIC_URL", f"https://{e('VERCEL_PROJECT_PRODUCTION_URL')}" if e("VERCEL_PROJECT_PRODUCTION_URL") else "http://localhost:8000").rstrip("/"),
         )
         if e("SECRET_KEY"):
             s.secret_key = e("SECRET_KEY")  # type: ignore[assignment]

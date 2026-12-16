@@ -938,3 +938,14 @@ track" loop is implemented with a 100+-test automated suite (including real-brow
 Do not mark planned features as complete until they have been tested.
 
 **Built by Vinny.**
+
+## Deploy to Vercel
+
+1. `npx vercel login`, then `npx vercel link` in this folder.
+2. In the Vercel dashboard, open the project, go to **Storage** and add a Postgres database (for example Neon).
+   It sets `DATABASE_URL`. Without one the site runs in demo mode and **loses all data** without warning.
+3. `npx vercel env add SECRET_KEY production` and paste a long random value.
+4. `npx vercel deploy --prod`.
+
+On Vercel, agent runs finish inside the request (60s limit), scheduled saved searches are off, employer-site browser
+automation is unavailable (applications use the manual hand-off), and uploads are limited to about 4.5 MB.

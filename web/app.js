@@ -360,4 +360,7 @@ $("#nav").onclick = e => e.target.dataset.tab && setTab(e.target.dataset.tab);
 $("#logout").onclick = signOut;
 $("#theme").onclick = () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
 applyTheme(document.documentElement.dataset.theme || "light");
+fetch("/api/storage").then(r => r.json()).then(s => {
+  if (s.temporary) document.querySelector("header").insertAdjacentHTML("afterend", '<div class="demo-banner" role="alert">Demo mode: no database is connected, so accounts and data are erased without warning. Do not enter real personal details.</div>');
+}).catch(() => {});
 boot();

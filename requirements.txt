@@ -7,3 +7,5 @@ python-multipart>=0.0.9
 # optional: real LLM provider (set ANTHROPIC_API_KEY)
 anthropic>=0.40
 pypdf>=4.0
+# hosted Postgres (Vercel and other serverless hosts)
+psycopg[binary]>=3.1

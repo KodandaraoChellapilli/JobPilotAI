@@ -260,10 +260,10 @@ def answer_interview(sid: int, body: S.AnswerIn, ctx: AgentContext = Depends(get
 @pro.post("/career/agent/run", status_code=202)
 def run_career_agent(request: Request, bg: BackgroundTasks, ctx: AgentContext = Depends(get_ctx)):
     """Start a background run: scan sources, rank, optionally prepare applications, draft follow-ups. Never submits."""
-    from .routes import _run_in_background, _run_out
+    from .routes import _run_out, _schedule
     run = _agent(career.create_run, ctx)
     ctx.db.commit()                       # the background task opens its own session
-    bg.add_task(_run_in_background, request.app, ctx.user.id, run.id)
+    _schedule(request, bg, ctx, run)
     return _run_out(run)
 
 

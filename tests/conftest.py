@@ -69,3 +69,25 @@ def user(client, auth):
                                          "requires_sponsorship": False, "answers": {"availability": "2 weeks notice"}}, headers=auth)
     assert r.status_code == 200, r.text
     return auth
+
+
+# Run the whole suite against a real Postgres (what hosted deployments use):
+#   TEST_DATABASE_URL=postgresql://user@host/db pytest
+@pytest.fixture(autouse=True)
+def _postgres(monkeypatch):
+    import os
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        yield
+        return
+    from sqlalchemy import create_engine, text
+
+    import jobpilot.main
+    from jobpilot.config import normalize_db_url
+    real, url = jobpilot.main.make_session_factory, normalize_db_url(url)
+    admin = create_engine(url)
+    with admin.begin() as c:
+        c.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public"))
+    admin.dispose()
+    monkeypatch.setattr(jobpilot.main, "make_session_factory", lambda u: real(url if ":memory:" in u else u))
+    yield

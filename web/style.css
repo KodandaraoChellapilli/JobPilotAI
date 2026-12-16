@@ -188,3 +188,4 @@ button:disabled { opacity: .5; cursor: not-allowed }
 }
 .row > span:not([class*="pill"]):not(.tag) { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere }
 @media (max-width: 700px) { .row > div { flex-shrink: 1; min-width: 0; max-width: 100% } }
+.demo-banner { background: var(--st-action-bg); color: var(--st-action-fg); padding: 8px 24px; font-size: 13px; text-align: center }

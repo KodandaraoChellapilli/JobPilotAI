@@ -64,6 +64,12 @@ def resume_out(r: M.ResumeVersion, full: bool = False) -> dict:
 
 
 # ------------------------------------------------------------------ auth / account
+@router.get("/storage")
+def storage(request: Request):
+    s = request.app.state.settings
+    return {"temporary": s.serverless and s.database_url.startswith("sqlite")}
+
+
 @router.get("/health")
 def health(request: Request):
     return {"status": "ok", "llm": request.app.state.llm.name, "sources": [s.name for s in request.app.state.sources]}
@@ -532,6 +538,15 @@ def _run_in_background(app, user_id: int, run_id: int) -> None:
         db.close()
 
 
+def _schedule(request: Request, bg: BackgroundTasks, ctx: AgentContext, run: M.WorkflowRun) -> None:
+    """Background where the process lives on; inline on serverless, where it would be frozen after responding."""
+    if request.app.state.settings.serverless:
+        _run_in_background(request.app, ctx.user.id, run.id)
+        ctx.db.refresh(run)
+    else:
+        bg.add_task(_run_in_background, request.app, ctx.user.id, run.id)
+
+
 def _run_out(r: M.WorkflowRun) -> dict:
     return {"id": r.id, "kind": r.kind, "status": r.status, "params": r.params, "steps": r.steps, "state": r.state, "error": r.error, "updated_at": r.updated_at}
 
@@ -544,7 +559,7 @@ def start_workflow(body: S.WorkflowIn, request: Request, bg: BackgroundTasks, ct
         raise _http(e) from None
     run = orchestrator.create_run(ctx, body.model_dump())
     ctx.db.commit()  # the background task opens its own session
-    bg.add_task(_run_in_background, request.app, ctx.user.id, run.id)
+    _schedule(request, bg, ctx, run)
     return _run_out(run)
 
 
@@ -577,7 +592,7 @@ def resume_workflow(rid: int, request: Request, bg: BackgroundTasks, ctx: AgentC
     r.status = "queued"
     r.cancel_requested = False
     ctx.db.commit()
-    bg.add_task(_run_in_background, request.app, ctx.user.id, r.id)
+    _schedule(request, bg, ctx, r)
     return _run_out(r)
 
 

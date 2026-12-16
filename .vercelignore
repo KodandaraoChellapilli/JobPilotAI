@@ -1,0 +1,12 @@
+# never upload local secrets or data
+.env
+.env.*
+.jobpilot_secret
+*.db
+.venv
+.git
+.refact
+.qodo
+tests
+__pycache__
+.pytest_cache
